@@ -154,7 +154,7 @@ class ConstantStreamGenerator(Elaboratable):
         data_initializer, valid_bits_last_word = self._get_initializer_value()
         data_length = len(data_initializer)
 
-        m.submodules.rom = rom = Memory(shape=self._data_width, depth=data_length, init=data_initializer)
+        m.submodules.rom = rom = Memory(shape=self._data_width, depth=data_length, init=data_initializer, attrs={"ram_style": "block"})
         rom_read_port = rom.read_port()
 
         if self._max_length_width:

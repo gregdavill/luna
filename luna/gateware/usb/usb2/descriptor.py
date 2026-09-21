@@ -377,7 +377,7 @@ class GetDescriptorHandlerBlock(Elaboratable):
         #
         rom_content, descriptor_max_length, max_type_index, index_map = self.generate_rom_content()
 
-        m.submodules.rom = rom = Memory(shape=32, depth=len(rom_content), init=rom_content)
+        m.submodules.rom = rom = Memory(shape=32, depth=len(rom_content), init=rom_content, attrs={"ram_style": "block"})
         rom_read_port = rom.read_port()
 
         # Create convenience aliases to the upper and lower half of the ROM.
