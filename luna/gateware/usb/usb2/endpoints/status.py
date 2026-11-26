@@ -113,14 +113,21 @@ class USBSignalInEndpoint(Elaboratable):
         targeting_endpoint       = endpoint_number_matches & tokenizer.is_in
         packet_requested         = targeting_endpoint & tokenizer.ready_for_response
 
+        # While halted, we STALL every IN token [USB2.0: 9.4.5].
+        halted = self.interface.endpoint_halted_in[self._endpoint_number * 2 + 1]
+
 
         with m.FSM(domain="usb"):
 
             # IDLE -- we've not yet gotten an token requesting data. Wait for one.
             with m.State('IDLE'):
 
-                # Once we're ready to send a response...
-                with m.If(packet_requested):
+                # While halted, STALL...
+                with m.If(packet_requested & halted):
+                    m.d.comb += self.interface.handshakes_out.stall.eq(1)
+
+                # ... otherwise, once we're ready to send a response...
+                with m.Elif(packet_requested):
 
                     m.d.usb += [
                         # ... clear our transmit counter ...

@@ -70,6 +70,13 @@ class EndpointInterface:
     new_config: Signal(8)
         When `config_changed` is high, this field contains the configuration that should be applied.
 
+    endpoint_halted_out: Signal(32), output from (control) endpoint
+        Set for each halted endpoint (bit 2 x number + direction, IN: 1), which responds with STALL
+        [USB2.0: 9.4.5]. Every endpoint receives it as :attr:`endpoint_halted_in`.
+    endpoint_toggle_reset_out: Signal(32), output from (control) endpoint
+        Strobed to reset an endpoint's data toggle to DATA0 (bits as above). Every endpoint
+        receives it as :attr:`endpoint_toggle_reset_in`.
+
     timer: InterpacketTimerInterface
         Interface to our interpacket timer.
     data_crc: DataCRCInterface
@@ -93,6 +100,11 @@ class EndpointInterface:
 
         self.clear_endpoint_halt_out = Signal(ClearEndpointHaltInterface)
         self.clear_endpoint_halt_in  = Signal(ClearEndpointHaltInterface)
+
+        self.endpoint_halted_out       = Signal(32)
+        self.endpoint_halted_in        = Signal(32)
+        self.endpoint_toggle_reset_out = Signal(32)
+        self.endpoint_toggle_reset_in  = Signal(32)
 
         self.rx                    = USBOutStreamInterface()
         self.rx_complete           = Signal()
@@ -218,6 +230,8 @@ class USBEndpointMultiplexer(Elaboratable):
                 shared.tokenizer                 .connect(interface.tokenizer),
 
                 interface.clear_endpoint_halt_in .eq(shared.clear_endpoint_halt_out),
+                interface.endpoint_halted_in        .eq(shared.endpoint_halted_out),
+                interface.endpoint_toggle_reset_in  .eq(shared.endpoint_toggle_reset_out),
 
                 # Rx interface.
                 shared.rx                        .connect(interface.rx),
@@ -268,6 +282,8 @@ class USBEndpointMultiplexer(Elaboratable):
         self.or_join_interface_signals(m, lambda interface : interface.clear_endpoint_halt_out.enable)
         self.or_join_interface_signals(m, lambda interface : interface.clear_endpoint_halt_out.direction)
         self.or_join_interface_signals(m, lambda interface : interface.clear_endpoint_halt_out.number)
+        self.or_join_interface_signals(m, lambda interface : interface.endpoint_halted_out)
+        self.or_join_interface_signals(m, lambda interface : interface.endpoint_toggle_reset_out)
 
         # Finally, connect up our transmit PID select.
         conditional = m.If

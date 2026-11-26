@@ -86,21 +86,33 @@ class USBStreamInEndpoint(Elaboratable):
             interface.clear_endpoint_halt_in.enable & \
             interface.clear_endpoint_halt_in.direction & \
             (interface.clear_endpoint_halt_in.number == self._endpoint_number)
+
+        # Our halt and data toggle reset state, from the control endpoint.
+        state_bit    = self._endpoint_number * 2 + 1
+        halted       = interface.endpoint_halted_in[state_bit]
+        toggle_reset = clear_endpoint_halt | interface.endpoint_toggle_reset_in[state_bit]
+
+        # While halted, we STALL IN tokens [USB2.0: 9.4.5]; the transfer manager ignores them, and
+        # keeps its data.
+        endpoint_targeted = (interface.tokenizer.endpoint == self._endpoint_number)
+        stall_requested   = halted & endpoint_targeted & interface.tokenizer.is_in & \
+            interface.tokenizer.ready_for_response
+
         m.d.comb += [
 
             # Always generate ZLPs; in order to pass along when stream packets terminate.
             tx_manager.generate_zlps    .eq(1),
 
-            # We want to handle packets only that target our endpoint number.
-            tx_manager.active           .eq(interface.tokenizer.endpoint == self._endpoint_number),
+            # We want to handle packets only that target our endpoint number (and while not halted).
+            tx_manager.active           .eq(endpoint_targeted & ~halted),
 
             # Connect up our transfer manager to our input stream, flush and discard control...
             tx_manager.transfer_stream  .stream_eq(self.stream),
             tx_manager.flush            .eq(self.flush),
             tx_manager.discard          .eq(self.discard),
 
-            # ... and data-toggle reset on clear endpoint halt...
-            tx_manager.reset_sequence   .eq(clear_endpoint_halt),
+            # ... and data-toggle reset (clear endpoint halt, configuration / interface changes)...
+            tx_manager.reset_sequence   .eq(toggle_reset),
 
             # ... and our output stream...
             interface.tx                .stream_eq(tx_manager.packet_stream),
@@ -108,7 +120,10 @@ class USBStreamInEndpoint(Elaboratable):
 
             # ... and connect through our token/handshake signals.
             interface.tokenizer         .connect(tx_manager.tokenizer),
-            tx_manager.handshakes_out   .connect(interface.handshakes_out),
+            interface.handshakes_out.ack   .eq(tx_manager.handshakes_out.ack),
+            interface.handshakes_out.nak   .eq(tx_manager.handshakes_out.nak),
+            interface.handshakes_out.stall .eq(tx_manager.handshakes_out.stall | stall_requested),
+            interface.handshakes_out.nyet  .eq(tx_manager.handshakes_out.nyet),
             interface.handshakes_in     .connect(tx_manager.handshakes_in)
         ]
 
@@ -355,7 +370,13 @@ class USBStreamOutEndpoint(Elaboratable):
         ping_response_requested  = endpoint_number_matches & tokenizer.is_ping & tokenizer.ready_for_response
         data_response_requested  = targeting_endpoint & tokenizer.is_out & interface.rx_ready_for_response
 
-        okay_to_receive          = targeting_endpoint & expected_pid_match & space_at_token
+        # While halted, we STALL OUT and PING tokens, and accept no data [USB2.0: 9.4.5].
+        halted                   = interface.endpoint_halted_in[self._endpoint_number * 2]
+        stall_requested          = halted & (ping_response_requested | data_response_requested)
+        ping_response_requested  = ping_response_requested & ~halted
+        data_response_requested  = data_response_requested & ~halted
+
+        okay_to_receive          = targeting_endpoint & expected_pid_match & space_at_token & ~halted
         data_is_lost             = okay_to_receive & rx.next & rx.valid & fifo.full
         data_accepted            = okay_to_receive & ~data_is_lost & ~overflow
         should_skip              = targeting_endpoint & ~expected_pid_match
@@ -389,6 +410,9 @@ class USBStreamOutEndpoint(Elaboratable):
                 (data_response_requested & ~data_accepted & ~should_skip) |
                 (ping_response_requested & ~sufficient_space)
             ),
+
+            # ... and STALL while halted.
+            interface.handshakes_out.stall .eq(stall_requested),
 
             # Our stream data always comes directly out of the FIFO; and is valid
             # whenever our FIFO actually has data for us to read.
@@ -439,7 +463,11 @@ class USBStreamOutEndpoint(Elaboratable):
             ~self.interface.clear_endpoint_halt_in.direction & \
             (self.interface.clear_endpoint_halt_in.number == self._endpoint_number)
 
-        with m.If(clear_endpoint_halt):
+        # ... or the data toggle is reset (configuration / interface changes) ...
+        toggle_reset = clear_endpoint_halt | \
+            self.interface.endpoint_toggle_reset_in[self._endpoint_number * 2]
+
+        with m.If(toggle_reset):
             # ... reset the expected data toggle.
             m.d.usb += expected_data_toggle.eq(0)
 

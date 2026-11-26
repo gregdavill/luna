@@ -179,6 +179,8 @@ class USBControlEndpoint(Elaboratable):
             interface.new_address                  .eq(request_handler.new_address),
 
             interface.clear_endpoint_halt_out      .eq(request_handler.clear_endpoint_halt),
+            interface.endpoint_halted_out          .eq(request_handler.endpoint_halted),
+            interface.endpoint_toggle_reset_out    .eq(request_handler.endpoint_toggle_reset),
 
             request_handler.active_config          .eq(interface.active_config),
             interface.config_changed               .eq(request_handler.config_changed),

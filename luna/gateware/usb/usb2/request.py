@@ -51,6 +51,10 @@ class RequestHandlerInterface:
         O: new_config[8]          -- When `config_changed` is high, this field contains the configuration that
                                      should be applied.
 
+        # Endpoint state; one bit per endpoint, 2 x number + direction (IN: 1).
+        O: endpoint_halted[32]    -- Set for each halted endpoint, which responds with STALL.
+        O: endpoint_toggle_reset[32] -- Strobed to reset an endpoint's data toggle to DATA0.
+
         # Data rx signals.
         *: rx                     -- The receive stream for any data packets received.
         I: handshakes_in          -- Inputs that indicate when handshakes are detected from the host.
@@ -80,6 +84,8 @@ class RequestHandlerInterface:
         self.new_config            = Signal(8)
 
         self.clear_endpoint_halt   = Signal(ClearEndpointHaltInterface)
+        self.endpoint_halted       = Signal(32)
+        self.endpoint_toggle_reset = Signal(32)
 
         self.rx                    = USBOutStreamInterface()
         self.rx_expected           = Signal()
@@ -413,6 +419,15 @@ class USBRequestHandlerMultiplexer(Elaboratable):
         # Use the fallback handler interface for the invalid case.
         with m.If(encoder.n):
             _connect_interface_outputs(self._fallback)
+
+        # Endpoint state doesn't follow the claiming handler; OR it over all of them.
+        all_handlers = [*self._interfaces, self._fallback]
+        m.d.comb += [
+            shared.endpoint_halted.eq(
+                functools.reduce(operator.__or__, (i.endpoint_halted for i in all_handlers))),
+            shared.endpoint_toggle_reset.eq(
+                functools.reduce(operator.__or__, (i.endpoint_toggle_reset for i in all_handlers))),
+        ]
         
         return m
 
