@@ -157,6 +157,7 @@ class USB3ControlEndpoint(Elaboratable):
             interface.handshakes_out       .connect(request_interface.handshakes_out),
 
             # Address / config management.
+            request_interface.active_config.eq(interface.active_config),
             interface.address_changed      .eq(request_interface.address_changed),
             interface.new_address          .eq(request_interface.new_address),
 

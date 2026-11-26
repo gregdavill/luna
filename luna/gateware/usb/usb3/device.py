@@ -167,6 +167,12 @@ class USBSuperSpeedDevice(Elaboratable):
         ]
 
 
+        # Pass our current address and configuration to our endpoints.
+        m.d.comb += [
+            endpoint_collection.active_config   .eq(configuration),
+            endpoint_collection.active_address  .eq(address),
+        ]
+
         # If an endpoint wants to update our address or configuration, accept the update.
         with m.If(endpoint_collection.address_changed):
             m.d.ss += address.eq(endpoint_collection.new_address)
