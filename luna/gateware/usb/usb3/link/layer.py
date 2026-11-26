@@ -30,6 +30,18 @@ class USB3LinkLayer(Elaboratable):
 
     """
 
+    # Debug event strobes (``debug_events`` bits, in order).
+    DEBUG_EVENTS = [
+        "recovery_timer",       # No link command received for the recovery timeout.
+        "recovery_rx_seq",      # Header packet received with a bad sequence number.
+        "recovery_lcrd_seq",    # LCRD received out of sequence.
+        "recovery_lgood_seq",   # LGOOD received out of sequence.
+        "recovery_hp_timeout",  # PENDING_HP_TIMER timeout (header packet not acknowledged).
+        "ts1",                  # TS1 detected (in U0: the link partner entered Recovery).
+        "lbad_received",        # LBAD received: retry of the unacknowledged header packets.
+        "lbad_sent",            # Bad header packet received: LBAD sent.
+    ]
+
     def __init__(self, *, physical_layer, ss_clock_frequency=125e6):
         self._physical_layer  = physical_layer
         self._clock_frequency = ss_clock_frequency
@@ -64,6 +76,9 @@ class USB3LinkLayer(Elaboratable):
         self.in_reset                  = Signal()
 
         # Test and debug signals.
+        self.ltssm_state               = Signal(range(len(LTSSMController.STATES))) # LTSSMController.STATES index.
+        # Debug event strobes, one bit per DEBUG_EVENTS entry.
+        self.debug_events              = Signal(len(self.DEBUG_EVENTS))
         self.disable_scrambling        = Signal()
         self.enable_compliance         = Signal()
 
@@ -173,6 +188,7 @@ class USB3LinkLayer(Elaboratable):
             # Status signaling.
             self.trained                         .eq(ltssm.link_ready),
             self.in_reset                        .eq(ltssm.request_hot_reset | ltssm.in_usb_reset),
+            self.ltssm_state                     .eq(ltssm.state),
 
             # Test and debug.
             ltssm.disable_scrambling             .eq(self.disable_scrambling),
@@ -244,6 +260,14 @@ class USB3LinkLayer(Elaboratable):
             header_rx.recovery_required   |
             transmitter.recovery_required
         )
+        m.d.comb += self.debug_events.eq(Cat(
+            timers.transition_to_recovery,
+            header_rx.recovery_required,
+            transmitter.debug_recovery_causes,
+            ts.ts1_detected,
+            transmitter.retry_required,
+            header_rx.bad_packet_received,
+        ))
 
         #
         # Data packet handlers.

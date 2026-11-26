@@ -56,6 +56,18 @@ class LTSSMController(Elaboratable):
         to make things work a little more easily on a variety of PHYs and setups.
     """
 
+    # LTSSM states, in order; ``state`` is the index of the current one (debug).
+    STATES = [
+        "Rx.Detect.Reset", "Rx.Detect.Active", "Rx.Detect.Quiet",
+        "Polling.LFPS", "Polling.RxEQ", "Polling.Active", "Polling.Configuration",
+        "Polling.Configuration.Exit", "Polling.Idle",
+        "U0",
+        "Hot Reset.Active", "Hot Reset.Exit",
+        "Recovery.Active", "Recovery.Configuration", "Recovery.Configuration.Exit", "Recovery.Idle",
+        "Compliance", "Loopback",
+        "SS.Inactive.Quiet", "SS.Inactive.Disconnect.Detect", "SS.Disabled.Default", "SS.Disabled.Error",
+    ]
+
     def __init__(self, ss_clock_frequency=125e6, *, loosen_requirements=True):
         self._clock_frequency = ss_clock_frequency
         self._loosen_requirements = loosen_requirements
@@ -119,6 +131,9 @@ class LTSSMController(Elaboratable):
         self.act_as_loopback           = Signal()
         self.emit_compliance_pattern   = Signal()
         self.enable_compliance_scrambling = Signal()
+
+        # Debug: current state, as an index into STATES.
+        self.state                     = Signal(range(len(self.STATES)))
 
 
 
@@ -284,7 +299,9 @@ class LTSSMController(Elaboratable):
         #
         # Main Link Training and Status State Machine
         #
-        with m.FSM(domain="ss"):
+        with m.FSM(domain="ss") as fsm:
+            # Debug: state decoders (requested inside the FSM, so that they're driven).
+            state_ongoing = [fsm.ongoing(name) for name in self.STATES]
 
             # Rx.Detect.Reset -- we've just started link bringup post-reset; and are ready to
             # perform any necessary link configuration.
@@ -765,5 +782,9 @@ class LTSSMController(Elaboratable):
                     self.tx_electrical_idle    .eq(1),
                     self.engage_terminations   .eq(0)
                 ]
+
+        for index, ongoing in enumerate(state_ongoing):
+            with m.If(ongoing):
+                m.d.comb += self.state.eq(index)
 
         return m

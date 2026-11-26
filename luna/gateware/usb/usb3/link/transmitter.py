@@ -475,6 +475,9 @@ class PacketTransmitter(Elaboratable):
         self.lrty_pending          = Signal()
         self.recovery_required     = Signal()
 
+        # Debug: recovery causes (LCRD out of sequence, LGOOD out of sequence, PENDING_HP_TIMER timeout).
+        self.debug_recovery_causes = Signal(3)
+
         self.lgo_received          = Signal()
         self.lgo_target            = Signal(2)
 
@@ -691,7 +694,7 @@ class PacketTransmitter(Elaboratable):
 
                     # Otherwise, we've lost synchronization. We'll need to trigger link recovery.
                     with m.Else():
-                        m.d.comb += self.recovery_required.eq(1)
+                        m.d.comb += [self.recovery_required.eq(1), self.debug_recovery_causes[0].eq(1)]
 
                 #
                 # Packet Acknowledgement
@@ -718,7 +721,7 @@ class PacketTransmitter(Elaboratable):
                     # Otherwise, if we're expecting a packet, we've lost synchronization.
                     # We'll need to trigger link recovery.
                     with m.Else():
-                        m.d.comb += self.recovery_required.eq(1)
+                        m.d.comb += [self.recovery_required.eq(1), self.debug_recovery_causes[1].eq(1)]
 
                 #
                 # Packet Negative Acknowledgement
@@ -779,7 +782,7 @@ class PacketTransmitter(Elaboratable):
 
         # If we ever reach our timeout, we'll need to trigger recovery.
         with m.If(pending_hp_timer == credit_timeout_cycles):
-            m.d.comb += self.recovery_required.eq(1)
+            m.d.comb += [self.recovery_required.eq(1), self.debug_recovery_causes[2].eq(1)]
 
 
         #
