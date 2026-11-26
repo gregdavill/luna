@@ -308,8 +308,12 @@ class USBStreamOutEndpoint(Elaboratable):
         # Stores the data toggle value we expect.
         expected_data_toggle = Signal()
 
-        # Stores whether we've had a receive overflow.
+        # Stores whether we've had a receive overflow; held until the next token, so we NAK.
         overflow = Signal()
+
+        # Stores whether we had room for a max-size packet at the OUT token; if not, we NAK.
+        # This is our only flow control at full speed, which has no PING.
+        space_at_token = Signal()
 
         # Stores a count of received bytes in the current packet.
         rx_cnt = Signal(range(self._max_packet_size))
@@ -351,7 +355,7 @@ class USBStreamOutEndpoint(Elaboratable):
         ping_response_requested  = endpoint_number_matches & tokenizer.is_ping & tokenizer.ready_for_response
         data_response_requested  = targeting_endpoint & tokenizer.is_out & interface.rx_ready_for_response
 
-        okay_to_receive          = targeting_endpoint & expected_pid_match
+        okay_to_receive          = targeting_endpoint & expected_pid_match & space_at_token
         data_is_lost             = okay_to_receive & rx.next & rx.valid & fifo.full
         data_accepted            = okay_to_receive & ~data_is_lost & ~overflow
         should_skip              = targeting_endpoint & ~expected_pid_match
@@ -409,13 +413,20 @@ class USBStreamOutEndpoint(Elaboratable):
             with m.If(rx_last):
                 m.d.usb += transfer_active.eq(full_packet)
 
+        # Sample our FIFO space at each OUT token for us.
+        with m.If(tokenizer.new_token & endpoint_number_matches & tokenizer.is_out):
+            m.d.usb += space_at_token.eq(sufficient_space)
+
         # We'll set the overflow flag if we're receiving data we don't have room for.
         with m.If(data_is_lost):
             m.d.usb += overflow.eq(1)
 
-        # We'll clear the overflow flag and byte counter when the packet is done.
-        with m.Elif(fifo.write_commit | fifo.write_discard):
+        # We'll clear the overflow flag on the next token, once the handshake has NAK'd the packet.
+        with m.Elif(tokenizer.new_token):
             m.d.usb += overflow.eq(0)
+
+        # We'll clear the byte counter when the packet is done.
+        with m.If(fifo.write_commit | fifo.write_discard):
             m.d.usb += rx_cnt.eq(0)
 
         # We'll toggle our DATA PID each time we issue an ACK to the host [USB 2.0: 8.6.2].
