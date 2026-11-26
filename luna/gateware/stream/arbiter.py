@@ -81,6 +81,8 @@ class StreamArbiter(Elaboratable):
 
     idle: Signal(), output
         Asserted when none of our streams is currently active.
+    pause: Signal(), input
+        While asserted, no new burst is started; a burst in progress completes.
 
     Parameters
     ----------
@@ -93,25 +95,31 @@ class StreamArbiter(Elaboratable):
     def __init__(self, *, stream_type=StreamInterface, domain="sync"):
         self._domain = domain
 
-        # Collection that stores each of the interfaces added to this bus.
+        # Collection that stores each of the interfaces added to this bus (and their holds).
         self._sinks = []
+        self._holds = []
 
         #
         # I/O port
         #
         self.source = stream_type()
         self.idle   = Signal()
+        self.pause  = Signal()
 
 
-    def add_stream(self, stream):
+    def add_stream(self, stream, *, hold=None):
         """ Adds a stream to our arbiter.
 
         Parameters
         ----------
         stream: StreamInterface subclass
             The stream to be added. Streams added first will have higher priority.
+        hold: Value, optional
+            While asserted, this stream doesn't start a new burst, as ``pause`` but for this stream
+            only; e.g. to let another stream that's between bursts go first.
         """
         self._sinks.append(stream)
+        self._holds.append(hold)
 
 
     def elaborate(self, platform):
@@ -122,6 +130,16 @@ class StreamArbiter(Elaboratable):
         stream_count        = len(self._sinks)
         active_stream_index = Signal(range(stream_count))
 
+        # A burst continues while `valid` stays high; a new burst waits while paused, or while its
+        # stream is held.
+        in_burst = Signal()
+        m.d.sync += in_burst.eq(active_stream.valid.any())
+        blocked = []
+        for index, hold in enumerate(self._holds):
+            stream_blocked = Signal(name=f"blocked_{index}")
+            m.d.comb += stream_blocked.eq((self.pause | (hold if hold is not None else 0)) & ~in_burst)
+            blocked.append(stream_blocked)
+
         #
         # Stream output multiplexer.
         #
@@ -131,8 +149,13 @@ class StreamArbiter(Elaboratable):
             for index, stream in enumerate(self._sinks):
                 with m.Case(index):
 
-                    # ... and connect up the stream while in that case.
-                    m.d.comb += active_stream.stream_eq(stream)
+                    # ... and connect up the stream while in that case, unless its new burst is
+                    # blocked. A blocked stream is disconnected rather than masked: the USB3 link layer
+                    # transmits the output's data even when it isn't valid.
+                    with m.If(blocked[index]):
+                        m.d.comb += stream.ready.eq(0)
+                    with m.Else():
+                        m.d.comb += active_stream.stream_eq(stream)
 
 
         #
@@ -150,7 +173,7 @@ class StreamArbiter(Elaboratable):
             for stream_index in reversed(range(stream_count)):
 
                 # If another stream -is- valid, set it to be the active stream.
-                with m.If(self._sinks[stream_index].valid):
+                with m.If(self._sinks[stream_index].valid & ~blocked[stream_index]):
                     m.d.comb += self.idle.eq(0)
                     m.d.sync += active_stream_index.eq(stream_index)
 

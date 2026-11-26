@@ -239,6 +239,10 @@ class HeaderPacketReceiver(Elaboratable):
         self.retry_required          = Signal()
         self.recovery_required       = Signal()
 
+        # Link commands are waiting; the link layer sends them before its next packet, so that
+        # LGOODs go out in time [USB3.2r1: Table 7-7].
+        self.link_commands_pending   = Signal()
+
         self.link_command_sent       = Signal()
         self.keepalive_required      = Signal()
         self.packet_received         = Signal()
@@ -318,6 +322,10 @@ class HeaderPacketReceiver(Elaboratable):
             m.d.ss += lxu_pending.eq(1)
         with m.If(self.acknowledge_power_state):
             m.d.ss += lpma_pending.eq(1)
+
+        # LAU/LPMA aren't sent yet; counting them would hold the transmitter forever.
+        m.d.comb += self.link_commands_pending.eq(self.enable & (
+            lrty_pending | (acks_to_send != 0) | (credits_to_issue != 0) | lbad_pending | lxu_pending))
 
         # Keep track of the last value of the enable signal
         last_enable = Signal()

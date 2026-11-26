@@ -254,6 +254,7 @@ class CTCSkipInserter(Elaboratable):
 
         self.can_send_skip = Signal()
         self.sending_skip  = Signal()
+        self.skip_pending  = Signal() # Output: a pair of SKP ordered sets is due (send idle).
 
 
     def elaborate(self, platform):
@@ -269,9 +270,11 @@ class CTCSkipInserter(Elaboratable):
         # The largest amount of pending SKP ordered sets can right before finishing transmitting:
         #   (20 bytes of DPH) + (1036 bytes of DPP) + (6 bytes of SKP)
         # This sequence is 1062, or 354*3, bytes long. Since we only transmit pairs of SKP ordered sets,
-        # the maximum amount of pending SKP ordered sets at any time is 4.
-        skips_to_send = Signal(range(5))
+        # the maximum amount of pending SKP ordered sets at any time is 4, if SKPs are sent after every
+        # packet (see `skip_pending`). The counter is wider, so that a backlog never wraps.
+        skips_to_send = Signal(range(16))
         skip_needed   = Signal()
+        m.d.comb += self.skip_pending.eq(skips_to_send >= 2)
 
         # Precisely count the amount of skip ordered sets that will be inserted at the next opportunity.
         # From [USB3.0r1: 6.4.3]: "The non-integer remainder of the Y/354 SKP calculation shall not be

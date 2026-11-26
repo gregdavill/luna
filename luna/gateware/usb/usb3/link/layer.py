@@ -318,7 +318,13 @@ class USB3LinkLayer(Elaboratable):
         arbiter.add_stream(compliance_emitter.source)
         arbiter.add_stream(training_set_source)
         arbiter.add_stream(header_rx.source)
-        arbiter.add_stream(transmitter.source)
+        # Send pending link commands before the next packet. The header receiver drops `valid`
+        # between commands, and a packet starting in that gap delays the rest by up to ~2us.
+        arbiter.add_stream(transmitter.source, hold=header_rx.link_commands_pending)
+
+        # SKP ordered sets are due after each packet [USB3.2r1: 6.4.3.1], but only go out in logical
+        # idle; while they're due, don't start another packet or link command.
+        m.d.comb += arbiter.pause.eq(ltssm.link_ready & physical_layer.skp_pending)
 
         # If we're idle, send logical idle.
         with m.If(arbiter.idle):

@@ -78,6 +78,7 @@ class USB3PhysicalLayer(Elaboratable):
 
         # SKP insertion control.
         self.can_send_skp               = Signal()
+        self.skp_pending                = Signal() # Output: SKPs are due; send logical idle soon.
         self.skip_removed               = Signal()
 
         # Debug signaling.
@@ -163,6 +164,7 @@ class USB3PhysicalLayer(Elaboratable):
         m.d.comb += [
             tx_ctc.sink           .stream_eq(scrambler.source),
             tx_ctc.can_send_skip  .eq(self.can_send_skp),
+            self.skp_pending      .eq(tx_ctc.skip_pending),
 
             scrambler.hold        .eq(tx_ctc.sending_skip)
         ]
