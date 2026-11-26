@@ -319,6 +319,8 @@ class LFPSTransceiver(Elaboratable):
 
         # LFPS burst generation
         self.send_polling          = Signal() # i
+        self.send_wake             = Signal() # i: continuous LFPS while high (U3 wakeup handshake)
+        self.signaling_present     = Signal() # o: LFPS being received (raw)
         self.cycles_sent           = Signal(16) # o
 
         # LFPS burst reception
@@ -366,5 +368,13 @@ class LFPSTransceiver(Elaboratable):
                 m.d.ss += self.cycles_sent.eq(self.cycles_sent + 1)
         with m.Else():
             m.d.ss += self.cycles_sent.eq(0)
+
+        # U3 wakeup handshake [USB3.2r1: 6.9.2]: a single, continuous LFPS burst.
+        m.d.comb += self.signaling_present.eq(self.signaling_received)
+        with m.If(self.send_wake):
+            m.d.comb += [
+                self.drive_electrical_idle  .eq(1),
+                self.send_signaling         .eq(1),
+            ]
 
         return m

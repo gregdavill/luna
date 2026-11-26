@@ -66,7 +66,13 @@ class LTSSMController(Elaboratable):
         "Recovery.Active", "Recovery.Configuration", "Recovery.Configuration.Exit", "Recovery.Idle",
         "Compliance", "Loopback",
         "SS.Inactive.Quiet", "SS.Inactive.Disconnect.Detect", "SS.Disabled.Default", "SS.Disabled.Error",
+        "U3", "U3.Wakeup",
     ]
+
+    # U3 [USB3.2r1: 7.5.9, 6.9.2]: LFPS received for this long starts the wakeup handshake; our
+    # response is a single LFPS burst of this length (80us minimum, Table 6-31), then Recovery.
+    U3_WAKE_DETECT_TIME   = 300e-9
+    U3_WAKE_RESPONSE_TIME = 100e-6
 
     def __init__(self, ss_clock_frequency=125e6, *, loosen_requirements=True):
         self._clock_frequency = ss_clock_frequency
@@ -102,6 +108,11 @@ class LTSSMController(Elaboratable):
         # LFPS detection / emission.
         self.lfps_polling_detected     = Signal()
         self.send_lfps_polling         = Signal()
+        # U3 (suspend): entry once the link layer has accepted LGO_U3 (LAU, then LPMA or the
+        # PM_ENTRY_TIMER); exit by the LFPS wakeup handshake.
+        self.enter_u3                  = Signal()   # i, strobe
+        self.lfps_signaling_present    = Signal()   # i
+        self.send_lfps_wake            = Signal()   # o
         self.lfps_cycles_sent          = Signal(16)
 
         # Training set detection signals.
@@ -553,8 +564,35 @@ class LTSSMController(Elaboratable):
                 with m.If(self.ts1_detected):
                     transition_to_state("Recovery.Active")
 
+                # The link layer accepted U3 entry (LGO_U3 -> LAU -> LPMA / PM_ENTRY_TIMER).
+                with m.Elif(self.enter_u3):
+                    transition_to_state("U3")
+
 
                 # TODO: handle the various other cases for leaving U0
+
+            # U3 -- suspended [USB3.2r1: 7.5.9]: transmitter in electrical idle, receiver
+            # terminations kept, waiting for the host's U3 wakeup LFPS (or a Warm Reset).
+            with m.State("U3"):
+                handle_warm_resets()
+                m.d.comb += self.tx_electrical_idle.eq(1)
+
+                wake_cycles = int(math.ceil(self.U3_WAKE_DETECT_TIME * self._clock_frequency))
+                lfps_time   = Signal(range(wake_cycles + 1))
+                with m.If(~self.lfps_signaling_present):
+                    m.d.ss += lfps_time.eq(0)
+                with m.Elif(lfps_time != wake_cycles):
+                    m.d.ss += lfps_time.eq(lfps_time + 1)
+                with m.Else():
+                    m.d.ss += lfps_time.eq(0)
+                    transition_to_state("U3.Wakeup")
+
+            # U3.Wakeup -- responding to the host's wakeup LFPS: a single LFPS burst of at least
+            # 80us (t13 - t11, [Table 6-31]), then on to Recovery (TS1s follow the LFPS at once).
+            with m.State("U3.Wakeup"):
+                handle_warm_resets()
+                m.d.comb += self.send_lfps_wake.eq(1)
+                transition_on_timeout(self.U3_WAKE_RESPONSE_TIME, to="Recovery.Active")
 
             # Hot Reset.Active -- during link training, we've seen a training set indicating
             # we should perform a hot reset. We're now performing a TS2 handshake, modified so

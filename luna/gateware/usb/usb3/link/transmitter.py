@@ -482,6 +482,7 @@ class PacketTransmitter(Elaboratable):
 
         self.lgo_received          = Signal()
         self.lgo_target            = Signal(2)
+        self.lpma_received         = Signal()
 
         # Debug information.
         self.credits_available     = Signal(range(self._buffer_count + 1))
@@ -756,6 +757,10 @@ class PacketTransmitter(Elaboratable):
                         self.lgo_received  .eq(1),
                         self.lgo_target    .eq(lc_detector.subtype)
                     ]
+
+                # LPMA: the link partner acknowledges our LAU (power state entry) [USB3.2r1: 7.2.4.2].
+                with m.Case(LinkCommand.LPMA):
+                    m.d.comb += self.lpma_received.eq(1)
 
 
         #

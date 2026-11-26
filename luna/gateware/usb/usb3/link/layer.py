@@ -5,6 +5,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """ USB3 link-layer abstraction."""
 
+import math
+
 from amaranth import *
 
 from ....interface.pipe import TXDeemphMode
@@ -40,6 +42,7 @@ class USB3LinkLayer(Elaboratable):
         "ts1",                  # TS1 detected (in U0: the link partner entered Recovery).
         "lbad_received",        # LBAD received: retry of the unacknowledged header packets.
         "lbad_sent",            # Bad header packet received: LBAD sent.
+        "u3_entry",             # U3 entered (LGO_U3 accepted).
     ]
 
     def __init__(self, *, physical_layer, ss_clock_frequency=125e6):
@@ -163,6 +166,8 @@ class USB3LinkLayer(Elaboratable):
             ltssm.lfps_polling_detected          .eq(physical_layer.lfps_polling_detected),
             physical_layer.send_lfps_polling     .eq(ltssm.send_lfps_polling | compliance_emitter.send_lfps_polling),
             ltssm.lfps_cycles_sent               .eq(physical_layer.lfps_cycles_sent),
+            ltssm.lfps_signaling_present         .eq(physical_layer.lfps_signaling_present),
+            physical_layer.send_lfps_wake        .eq(ltssm.send_lfps_wake),
 
             # Training set detectors
             ltssm.tseq_detected                  .eq(ts.tseq_detected),
@@ -254,10 +259,26 @@ class USB3LinkLayer(Elaboratable):
             transmitter.lrty_pending         .eq(header_rx.lrty_pending),
             header_rx.retry_received         .eq(transmitter.retry_received),
 
-            # For now, we'll reject all forms of power management by sending a REJECT
-            # whenever we receive an LGO (Link Go-to) request.
-            header_rx.reject_power_state     .eq(transmitter.lgo_received),
+            # Power management [USB3.2r1: 7.2.4.2]: an upstream port shall accept LGO_U3 (LAU);
+            # U1/U2 aren't supported here, and are rejected (LXU).
+            header_rx.accept_power_state     .eq(transmitter.lgo_received & (transmitter.lgo_target == 3)),
+            header_rx.reject_power_state     .eq(transmitter.lgo_received & (transmitter.lgo_target != 3)),
         ]
+
+        # U3 entry [USB3.2r1: 7.2.4.2.4]: after our LAU, send nothing more, and enter U3 on LPMA or
+        # once PM_ENTRY_TIMER (8us) expires. A TS1 first means the LAU was lost; Recovery cancels it.
+        pm_entry_cycles = int(math.ceil(8e-6 * self._clock_frequency))
+        u3_entry        = Signal()
+        pm_entry_timer  = Signal(range(pm_entry_cycles + 1))
+        with m.If(~ltssm.link_ready):
+            m.d.ss += [u3_entry.eq(0), pm_entry_timer.eq(0)]
+        with m.Elif(header_rx.lau_sent):
+            m.d.ss += [u3_entry.eq(1), pm_entry_timer.eq(0)]
+        with m.Elif(u3_entry):
+            m.d.ss += pm_entry_timer.eq(pm_entry_timer + 1)
+            with m.If(transmitter.lpma_received | (pm_entry_timer == pm_entry_cycles)):
+                m.d.comb += ltssm.enter_u3.eq(1)
+                m.d.ss += u3_entry.eq(0)
 
 
         #
@@ -275,6 +296,7 @@ class USB3LinkLayer(Elaboratable):
             ts.ts1_detected,
             transmitter.retry_required,
             header_rx.bad_packet_received,
+            ltssm.enter_u3,
         ))
 
         #
@@ -330,8 +352,9 @@ class USB3LinkLayer(Elaboratable):
         arbiter.add_stream(transmitter.source, hold=header_rx.link_commands_pending)
 
         # SKP ordered sets are due after each packet [USB3.2r1: 6.4.3.1], but only go out in logical
-        # idle; while they're due, don't start another packet or link command.
-        m.d.comb += arbiter.pause.eq(ltssm.link_ready & physical_layer.skp_pending)
+        # idle; while they're due, don't start another packet or link command. Once U3 entry has
+        # begun, send nothing more.
+        m.d.comb += arbiter.pause.eq((ltssm.link_ready & physical_layer.skp_pending) | u3_entry)
 
         # If we're idle, send logical idle.
         with m.If(arbiter.idle):

@@ -244,6 +244,7 @@ class HeaderPacketReceiver(Elaboratable):
         self.link_commands_pending   = Signal()
 
         self.link_command_sent       = Signal()
+        self.lau_sent                = Signal()  # Strobe: an LAU was sent (accept_power_state).
         self.keepalive_required      = Signal()
         self.packet_received         = Signal()
         self.bad_packet_received     = Signal()
@@ -323,9 +324,11 @@ class HeaderPacketReceiver(Elaboratable):
         with m.If(self.acknowledge_power_state):
             m.d.ss += lpma_pending.eq(1)
 
-        # LAU/LPMA aren't sent yet; counting them would hold the transmitter forever.
+        # LPMA isn't sent (an upstream port never initiates U3); counting it would hold the
+        # transmitter forever.
         m.d.comb += self.link_commands_pending.eq(self.enable & (
-            lrty_pending | (acks_to_send != 0) | (credits_to_issue != 0) | lbad_pending | lxu_pending))
+            lrty_pending | (acks_to_send != 0) | (credits_to_issue != 0) | lbad_pending | lxu_pending |
+            lau_pending))
 
         # Keep track of the last value of the enable signal
         last_enable = Signal()
@@ -497,6 +500,10 @@ class HeaderPacketReceiver(Elaboratable):
                     with m.Elif(lxu_pending):
                         m.next = "SEND_LXU"
 
+                    # Accept a requested power state (LGO_U3 [USB3.2r1: 7.2.4.2.4]).
+                    with m.Elif(lau_pending):
+                        m.next = "SEND_LAU"
+
                     # If we need to send a keepalive, do so.
                     with m.Elif(keepalive_pending):
                         m.next = "SEND_KEEPALIVE"
@@ -642,6 +649,19 @@ class HeaderPacketReceiver(Elaboratable):
 
                 with m.If(lc_generator.done):
                     m.d.ss += lxu_pending.eq(0)
+                    m.next = "DISPATCH_COMMAND"
+
+            # SEND_LAU -- we're accepting a requested power state; the link layer sends nothing more
+            # before entering it.
+            with m.State("SEND_LAU"):
+                m.d.comb += [
+                    lc_generator.generate      .eq(1),
+                    lc_generator.command       .eq(LinkCommand.LAU)
+                ]
+
+                with m.If(lc_generator.done):
+                    m.d.comb += self.lau_sent.eq(1)
+                    m.d.ss += lau_pending.eq(0)
                     m.next = "DISPATCH_COMMAND"
 
         return m

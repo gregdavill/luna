@@ -70,6 +70,8 @@ class USB3PhysicalLayer(Elaboratable):
 
         # LFPS control / detection.
         self.send_lfps_polling          = Signal()
+        self.send_lfps_wake             = Signal()  # Continuous LFPS (U3 wakeup handshake).
+        self.lfps_signaling_present     = Signal()  # LFPS being received (raw).
         self.lfps_cycles_sent           = Signal(16)
 
         self.lfps_ping_detected         = Signal()
@@ -229,6 +231,8 @@ class USB3PhysicalLayer(Elaboratable):
         m.submodules.lfps_transciever = lfps = LFPSTransceiver()
         m.d.comb += [
             lfps.send_polling           .eq(self.send_lfps_polling),
+            lfps.send_wake              .eq(self.send_lfps_wake),
+            self.lfps_signaling_present .eq(lfps.signaling_present),
             self.lfps_cycles_sent       .eq(lfps.cycles_sent),
 
             self.lfps_ping_detected     .eq(lfps.ping_detected),
