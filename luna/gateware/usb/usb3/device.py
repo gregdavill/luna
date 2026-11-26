@@ -157,6 +157,8 @@ class USBSuperSpeedDevice(Elaboratable):
             protocol.endpoint_interface.tx_endpoint_number  .eq(endpoint_collection.tx_endpoint_number),
             protocol.endpoint_interface.tx_sequence_number  .eq(endpoint_collection.tx_sequence_number),
             protocol.endpoint_interface.tx_direction        .eq(endpoint_collection.tx_direction),
+            protocol.endpoint_interface.tx_end_of_burst     .eq(endpoint_collection.tx_end_of_burst),
+            endpoint_collection.tx_idle                     .eq(protocol.endpoint_interface.tx_idle),
 
             # Handshake interface.
             protocol.endpoint_interface.handshakes_out      .connect(endpoint_collection.handshakes_out),

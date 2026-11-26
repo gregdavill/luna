@@ -120,6 +120,8 @@ class USB3ProtocolLayer(Elaboratable):
             link.data_sink_endpoint_number  .eq(endpoint_interface.tx_endpoint_number),
             link.data_sink_sequence_number  .eq(endpoint_interface.tx_sequence_number),
             link.data_sink_direction        .eq(endpoint_interface.tx_direction),
+            link.data_sink_end_of_burst     .eq(endpoint_interface.tx_end_of_burst),
+            endpoint_interface.tx_idle      .eq(link.data_sink_idle),
 
             # Handshake exchange interface.
             tp_generator.interface          .connect(endpoint_interface.handshakes_out),

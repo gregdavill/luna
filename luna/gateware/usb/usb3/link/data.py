@@ -357,6 +357,10 @@ class DataPacketTransmitter(Elaboratable):
         self.data_length     = Signal(range(self.MAX_PACKET_SIZE + 1))
         self.address         = Signal(7)
         self.direction       = Signal()
+        self.end_of_burst    = Signal()
+
+        # Status: idle, ready to start a new data packet (or ZLP) on the next cycle.
+        self.idle            = Signal()
 
         # Output streams.
         self.header_source   = HeaderQueue()
@@ -376,6 +380,7 @@ class DataPacketTransmitter(Elaboratable):
         endpoint_number = Signal.like(self.endpoint_number)
         data_length     = Signal.like(self.data_length)
         direction       = Signal.like(self.direction)
+        end_of_burst    = Signal.like(self.end_of_burst)
 
 
         # For now, we'll pass our data stream through unmodified; only buffered to improve
@@ -398,8 +403,10 @@ class DataPacketTransmitter(Elaboratable):
                     sequence_number  .eq(self.sequence_number),
                     endpoint_number  .eq(self.endpoint_number),
                     data_length      .eq(self.data_length),
-                    direction        .eq(self.direction)
+                    direction        .eq(self.direction),
+                    end_of_burst     .eq(self.end_of_burst),
                 ]
+                m.d.comb += self.idle.eq(1)
 
                 # Once our data goes valid, begin sending our data.
                 with m.If(data_sink.valid.any()):
@@ -425,6 +432,7 @@ class DataPacketTransmitter(Elaboratable):
                     header.data_sequence    .eq(sequence_number),
                     header.data_length      .eq(data_length),
                     header.endpoint_number  .eq(endpoint_number),
+                    header.end_of_burst     .eq(end_of_burst),
                 ]
 
                 # Once our header is accepted, move on to passing through our payload.
@@ -458,6 +466,7 @@ class DataPacketTransmitter(Elaboratable):
                     header.data_sequence    .eq(sequence_number),
                     header.data_length      .eq(0),
                     header.endpoint_number  .eq(endpoint_number),
+                    header.end_of_burst     .eq(end_of_burst),
                 ]
 
                 # Once our header is accepted, we can move directly back to idle.

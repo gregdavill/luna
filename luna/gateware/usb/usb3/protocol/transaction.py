@@ -45,6 +45,7 @@ class HandshakeGeneratorInterface(Record):
             ('endpoint_number', 7, DIR_FANIN),
             ('retry_required',  1, DIR_FANIN),
             ('next_sequence',   5, DIR_FANIN),
+            ('number_of_packets', 5, DIR_FANIN), # ERDY NumP; 0 is sent as 1.
 
             # Commands.
             ('send_ack',        1, DIR_FANIN),
@@ -216,6 +217,7 @@ class TransactionPacketGenerator(Elaboratable):
 
         # Latched versions of each of our arguments.
         endpoint_number = Signal.like(interface.endpoint_number)
+        erdy_packets    = Signal.like(interface.number_of_packets)
         data_error      = Signal.like(interface.retry_required)
         next_sequence   = Signal.like(interface.next_sequence)
         device_address  = Signal.like(self.address)
@@ -257,6 +259,7 @@ class TransactionPacketGenerator(Elaboratable):
                     endpoint_number  .eq(interface.endpoint_number),
                     data_error       .eq(interface.retry_required),
                     next_sequence    .eq(interface.next_sequence),
+                    erdy_packets     .eq(Mux(interface.number_of_packets == 0, 1, interface.number_of_packets)),
                     device_address   .eq(self.address)
                 ]
 
@@ -267,7 +270,7 @@ class TransactionPacketGenerator(Elaboratable):
                 with m.If(interface.send_nrdy):
                     m.next = "SEND_NRDY"
                 with m.If(interface.send_erdy):
-                    m.next = "SEND_NRDY"
+                    m.next = "SEND_ERDY"
 
 
             # SEND_ACK -- actively send an ACK packet to our link partner; and wait for that to complete.
@@ -291,14 +294,12 @@ class TransactionPacketGenerator(Elaboratable):
                 )
 
 
-            # SEND_NRDY -- actively send an NRDY packet to our link partner; and wait for that to complete.
+            # SEND_ERDY -- actively send an ERDY packet to our link partner; and wait for that to complete.
             with m.State("SEND_ERDY"):
                 send_packet(ERDYHeaderPacket,
                     subtype           = TransactionPacketSubtype.ERDY,
                     direction         = USBDirection.IN,
-
-                    # TODO: eventually support bursting?
-                    number_of_packets = 1,
+                    number_of_packets = erdy_packets,
                 )
 
 

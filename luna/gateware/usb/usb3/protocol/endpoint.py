@@ -79,6 +79,8 @@ class SuperSpeedEndpointInterface:
         self.tx_endpoint_number    = Signal(4)
         self.tx_sequence_number    = Signal(5)
         self.tx_direction          = Signal(init=1)
+        self.tx_end_of_burst       = Signal()  # From the endpoint: EOB of the data packet header.
+        self.tx_idle               = Signal()  # To the endpoint: transmitter ready for a new packet.
 
         # Handshaking / transaction packet exchange.
         self.handshakes_out        = HandshakeGeneratorInterface()
@@ -188,6 +190,7 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
 
                 # State signals.
                 interface.ep_reset               .eq(shared.config_changed),
+                interface.tx_idle                .eq(shared.tx_idle),
                 interface.active_config          .eq(shared.active_config),
                 interface.active_address         .eq(shared.active_address)
             ]
@@ -207,7 +210,8 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
                     shared.tx_direction        .eq(interface.tx_direction),
                     shared.tx_endpoint_number  .eq(interface.tx_endpoint_number),
                     shared.tx_sequence_number  .eq(interface.tx_sequence_number),
-                    shared.tx_length           .eq(interface.tx_length)
+                    shared.tx_length           .eq(interface.tx_length),
+                    shared.tx_end_of_burst     .eq(interface.tx_end_of_burst),
                 ]
 
 
@@ -217,7 +221,9 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
         for interface in self._interfaces:
             any_generate_signal_asserted = (
                 interface.handshakes_out.send_ack   |
-                interface.handshakes_out.send_stall
+                interface.handshakes_out.send_stall |
+                interface.handshakes_out.send_nrdy  |
+                interface.handshakes_out.send_erdy
             )
 
             # If the given interface is trying to send an handshake, connect it up
