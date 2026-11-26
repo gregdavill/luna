@@ -394,13 +394,23 @@ class DataPacketTransmitter(Elaboratable):
 
 
         # For now, we'll pass our data stream through unmodified; only buffered to improve
-        # timing.
+        # timing. A skid buffer keeps `data_sink.ready` registered, so the packet transmitter's
+        # state doesn't feed every endpoint's transmit logic combinationally.
         #
         # We'll keep this architecture; as later code is likely to want to more actively
         # control when data is passed through to the transmitter.
-        with m.If(~data_source.valid.any() | data_source.ready):
-            m.d.ss   += data_source.stream_eq(data_sink, omit={'ready'})
-            m.d.comb += data_sink.ready.eq(1)
+        skid      = SuperSpeedStreamInterface()
+        skid_full = Signal()
+        main_free = ~data_source.valid.any() | data_source.ready
+        m.d.comb += data_sink.ready.eq(~skid_full)
+
+        with m.If(main_free):
+            with m.If(skid_full):
+                m.d.ss += [data_source.stream_eq(skid, omit={'ready'}), skid_full.eq(0)]
+            with m.Else():
+                m.d.ss += data_source.stream_eq(data_sink, omit={'ready'})
+        with m.Elif(data_sink.valid.any() & ~skid_full):
+            m.d.ss += [skid.stream_eq(data_sink, omit={'ready'}), skid_full.eq(1)]
 
 
         with m.FSM(domain="ss"):
