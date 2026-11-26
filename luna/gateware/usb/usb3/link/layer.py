@@ -150,6 +150,11 @@ class USB3LinkLayer(Elaboratable):
             self.ss_training      .eq(ltssm.ss_training),
         ]
 
+        # Register link_ready: the LTSSM decodes it from its state, and it enables most of the link
+        # layer (125MHz timing).
+        link_ready = Signal()
+        m.d.ss += link_ready.eq(ltssm.link_ready)
+
         tx_deemph = Mux(compliance_emitter.disable_deemph,
                         TXDeemphMode.DEEMPH_NONE,
                         TXDeemphMode.DEEMPH_3P5DB)
@@ -206,10 +211,10 @@ class USB3LinkLayer(Elaboratable):
             ltssm.idle_handshake_complete        .eq(idle.idle_handshake_complete),
 
             # Link maintainance.
-            timers.enable                        .eq(ltssm.link_ready),
+            timers.enable                        .eq(link_ready),
 
             # Status signaling.
-            self.trained                         .eq(ltssm.link_ready),
+            self.trained                         .eq(link_ready),
             self.in_reset                        .eq(ltssm.request_hot_reset | ltssm.in_usb_reset),
             self.ltssm_state                     .eq(ltssm.state),
 
@@ -236,7 +241,7 @@ class USB3LinkLayer(Elaboratable):
             self.debug_tx_credits           .eq(transmitter.credits_available),
             self.debug_tx_pending           .eq(transmitter.packets_to_send),
             transmitter.sink                .tap(physical_layer.source),
-            transmitter.enable              .eq(ltssm.link_ready),
+            transmitter.enable              .eq(link_ready),
             transmitter.usb_reset           .eq(self.in_reset),
 
             transmitter.queue               .header_eq(hp_mux.source),
@@ -255,7 +260,7 @@ class USB3LinkLayer(Elaboratable):
         m.submodules.header_rx = header_rx = HeaderPacketReceiver()
         m.d.comb += [
             header_rx.sink                   .tap(physical_layer.source),
-            header_rx.enable                 .eq(ltssm.link_ready),
+            header_rx.enable                 .eq(link_ready),
             header_rx.usb_reset              .eq(self.in_reset),
 
             # Bring our header packet interface to the protocol layer.
@@ -282,7 +287,7 @@ class USB3LinkLayer(Elaboratable):
         pm_entry_cycles = int(math.ceil(8e-6 * self._clock_frequency))
         u3_entry        = Signal()
         pm_entry_timer  = Signal(range(pm_entry_cycles + 1))
-        with m.If(~ltssm.link_ready):
+        with m.If(~link_ready):
             m.d.ss += [u3_entry.eq(0), pm_entry_timer.eq(0)]
         with m.Elif(header_rx.lau_sent):
             m.d.ss += [u3_entry.eq(1), pm_entry_timer.eq(0)]
@@ -366,7 +371,7 @@ class USB3LinkLayer(Elaboratable):
         # SKP ordered sets are due after each packet [USB3.2r1: 6.4.3.1], but only go out in logical
         # idle; while they're due, don't start another packet or link command. Once U3 entry has
         # begun, send nothing more.
-        m.d.comb += arbiter.pause.eq((ltssm.link_ready & physical_layer.skp_pending) | u3_entry)
+        m.d.comb += arbiter.pause.eq((link_ready & physical_layer.skp_pending) | u3_entry)
 
         # If we're idle, send logical idle.
         with m.If(arbiter.idle):
