@@ -222,6 +222,7 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
         erdy_packets = Signal(5)
         m.d.comb += [
             handshakes_out.endpoint_number    .eq(self._endpoint_number),
+            handshakes_out.direction          .eq(USBDirection.IN),
             erdy_packets                      .eq(Mux(available > self._max_burst, self._max_burst, available)),
             handshakes_out.number_of_packets  .eq(erdy_packets),
         ]
