@@ -72,7 +72,7 @@ class CompliancePatternEmitter(Elaboratable):
                             self.source.ctrl      .eq(C(pattern.ctrl,  1).replicate(4)),
                             self.enable_scrambling.eq(pattern.scrambling),
                             self.send_lfps_polling.eq(pattern.lfps),
-                            self.disable_deemph   .eq(~pattern.deemphasis),
+                            self.disable_deemph   .eq(not pattern.deemphasis),
                             self.tx_ones_zeros    .eq(pattern.oneszeros),
                         ]
 

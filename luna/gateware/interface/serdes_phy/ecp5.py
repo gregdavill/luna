@@ -1260,7 +1260,7 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
 
         # Our soft PHY includes some logic that needs to run synchronously to the PIPE clock; create
         # a local clock domain to drive it.
-        m.domains.pipe = ClockDomain(local=True, async_reset=True)
+        m.domains.pipe = ClockDomain(async_reset=True)
         m.d.comb += [
             ClockSignal("pipe")     .eq(serdes.pclk),
         ]

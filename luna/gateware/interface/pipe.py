@@ -222,7 +222,7 @@ class AsyncPIPEInterface(PIPEInterface, Elaboratable):
         #
         # Clocking and resets.
         #
-        m.domains.phy = ClockDomain(local=True, async_reset=True)
+        m.domains.phy = ClockDomain(async_reset=True)
         m.d.comb += [
             phy.clk             .eq(self.clk),
             ClockSignal("phy")  .eq(phy.pclk),

@@ -14,7 +14,7 @@ import math
 import os
 
 from amaranth import *
-from amaranth.lib.coding import Encoder
+from ....utils.coding import Encoder
 from amaranth.lib.cdc  import PulseSynchronizer
 
 

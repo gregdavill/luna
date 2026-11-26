@@ -11,7 +11,7 @@ import functools
 from enum import IntEnum
 
 from amaranth           import *
-from ....utils.rec      import Layout
+from ....utils.rec      import Record, Layout
 
 from ....stream.arbiter import StreamArbiter
 

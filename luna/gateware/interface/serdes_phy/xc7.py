@@ -119,7 +119,7 @@ class DRPFieldController(Elaboratable):
 
         self.drp = DRPInterface()
 
-        self.value = Signal(bits.stop - bits.start, init=reset)
+        self.value = Signal(bits.stop - bits.start, init=init)
 
 
     def elaborate(self, platform):
