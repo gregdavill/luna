@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 from luna.gateware.test.utils import LunaGatewareTestCase, usb_domain_test_case
 
-from amaranth import Record
+from luna.gateware.utils.rec import Record
 from luna.gateware.interface.ulpi import ULPIControlTranslator, ULPIRegisterWindow, ULPIRxEventDecoder, ULPITransmitTranslator
 
 class TestULPIRegisters(LunaGatewareTestCase):

@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 from luna.gateware.test           import LunaGatewareTestCase, usb_domain_test_case
 
-from amaranth import Record
+from luna.gateware.utils.rec import Record
 from luna.gateware.usb.usb2.packet import USBDataPacketDeserializer, USBDataPacketGenerator, USBDataPacketReceiver
 from luna.gateware.usb.usb2.packet import USBHandshakeDetector, USBHandshakeGenerator
 from luna.gateware.usb.usb2.packet import InterpacketTimerInterface, USBInterpacketTimer, USBTokenDetector

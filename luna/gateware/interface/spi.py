@@ -6,8 +6,8 @@
 
 """ SPI and derived interfaces. """
 
-from amaranth import Signal, Module, Cat, Elaboratable, Record
-from ..utils.rec import DIR_FANIN, DIR_FANOUT
+from amaranth import Signal, Module, Cat, Elaboratable
+from ..utils.rec import Record, DIR_FANIN, DIR_FANOUT
 
 from ..test.utils import LunaGatewareTestCase, sync_test_case
 

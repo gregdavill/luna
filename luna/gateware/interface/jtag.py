@@ -8,8 +8,8 @@
 
 from amaranth         import *
 from amaranth.lib.cdc import FFSynchronizer, PulseSynchronizer
-from amaranth.hdl.ast import ValueCastable
-from ..utils.rec import DIR_FANIN, DIR_FANOUT
+from amaranth.hdl import ValueCastable
+from ..utils.rec import Record, DIR_FANIN, DIR_FANOUT
 
 from ..utils        import falling_edge_detected, rising_edge_detected
 from .spi           import SPIRegisterInterface
@@ -95,7 +95,7 @@ class ECP5DebugSPIBridge(Elaboratable, ValueCastable):
         #
 
         # Create a clock domain clocked from our JTAG clock.
-        m.domains.jtag = ClockDomain(local=True, clk_edge="neg")
+        m.domains.jtag = ClockDomain(clk_edge="neg")
         m.d.comb += ClockSignal("jtag").eq(jtck)
 
         # Create our chip selects. Note that these are based on two conditions:
@@ -114,11 +114,12 @@ class ECP5DebugSPIBridge(Elaboratable, ValueCastable):
     # interchangeably with requested I/O objects.
     #
 
-    @ValueCastable.lowermethod
     def as_value(self):
-        return Record(self.layout)
+        # Memoized (formerly via ValueCastable.lowermethod, removed from Amaranth).
+        if "_as_value" not in self.__dict__:
+            self._as_value = Record(self.layout).as_value()
+        return self._as_value
 
-    @ValueCastable.lowermethod
     def __getitem__(self, key):
         return {
             'sck': self.sck,
