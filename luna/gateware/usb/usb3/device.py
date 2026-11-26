@@ -28,9 +28,10 @@ from ..stream              import USBRawSuperSpeedStream, SuperSpeedStreamInterf
 class USBSuperSpeedDevice(Elaboratable):
     """ Core gateware common to all LUNA USB3 devices. """
 
-    def __init__(self, *, phy, sync_frequency=None):
+    def __init__(self, *, phy, sync_frequency=None, ss_disabled_fallback=False):
         self._phy = phy
         self._sync_frequency = sync_frequency
+        self._ss_disabled_fallback = ss_disabled_fallback
 
         # Create a collection of endpoints for this device.
         self._endpoints = []
@@ -42,6 +43,13 @@ class USBSuperSpeedDevice(Elaboratable):
         # General status signals.
         self.link_trained   = Signal()
         self.link_in_reset  = Signal()
+
+        # SuperSpeed availability, for a USB 2.0 fallback (ss_disabled_fallback) [USB3.2r1: 10.18]:
+        # connect USB 2.0 while `ss_disabled`. A USB 2.0 bus reset (`usb2_bus_reset`, "ss" domain)
+        # retries SuperSpeed; disconnect USB 2.0 if `ss_training` follows.
+        self.usb2_bus_reset = Signal()
+        self.ss_disabled    = Signal()
+        self.ss_training    = Signal()
 
         # Temporary, debug signals.
         self.rx_data_tap         = USBRawSuperSpeedStream()
@@ -117,10 +125,14 @@ class USBSuperSpeedDevice(Elaboratable):
         #
         # Link layer.
         #
-        m.submodules.link = link = USB3LinkLayer(physical_layer=physical)
+        m.submodules.link = link = USB3LinkLayer(physical_layer=physical,
+            ss_disabled_fallback=self._ss_disabled_fallback)
         m.d.comb += [
             self.link_trained     .eq(link.trained),
             self.link_in_reset    .eq(link.in_reset),
+            link.usb2_bus_reset   .eq(self.usb2_bus_reset),
+            self.ss_disabled      .eq(link.ss_disabled),
+            self.ss_training      .eq(link.ss_training),
 
             link.current_address  .eq(address)
         ]

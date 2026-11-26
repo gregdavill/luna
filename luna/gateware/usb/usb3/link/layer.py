@@ -45,13 +45,19 @@ class USB3LinkLayer(Elaboratable):
         "u3_entry",             # U3 entered (LGO_U3 accepted).
     ]
 
-    def __init__(self, *, physical_layer, ss_clock_frequency=125e6):
+    def __init__(self, *, physical_layer, ss_clock_frequency=125e6, ss_disabled_fallback=False):
         self._physical_layer  = physical_layer
         self._clock_frequency = ss_clock_frequency
+        self._ss_disabled_fallback = ss_disabled_fallback
 
         #
         # I/O port
         #
+
+        # SuperSpeed availability, for a USB 2.0 interface (see LTSSMController: ss_disabled_fallback).
+        self.usb2_bus_reset = Signal()   # i
+        self.ss_disabled    = Signal()   # o
+        self.ss_training    = Signal()   # o
 
         # Header packet exchanges.
         self.header_sink               = HeaderQueue()
@@ -136,7 +142,13 @@ class USB3LinkLayer(Elaboratable):
         #
         # Link Training and Status State Machine (LTSSM)
         #
-        m.submodules.ltssm = ltssm = LTSSMController(ss_clock_frequency=self._clock_frequency)
+        m.submodules.ltssm = ltssm = LTSSMController(ss_clock_frequency=self._clock_frequency,
+            ss_disabled_fallback=self._ss_disabled_fallback)
+        m.d.comb += [
+            ltssm.usb2_bus_reset  .eq(self.usb2_bus_reset),
+            self.ss_disabled      .eq(ltssm.ss_disabled),
+            self.ss_training      .eq(ltssm.ss_training),
+        ]
 
         tx_deemph = Mux(compliance_emitter.disable_deemph,
                         TXDeemphMode.DEEMPH_NONE,

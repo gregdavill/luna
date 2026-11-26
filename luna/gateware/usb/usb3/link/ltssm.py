@@ -74,9 +74,19 @@ class LTSSMController(Elaboratable):
     U3_WAKE_DETECT_TIME   = 300e-9
     U3_WAKE_RESPONSE_TIME = 100e-6
 
-    def __init__(self, ss_clock_frequency=125e6, *, loosen_requirements=True):
+    def __init__(self, ss_clock_frequency=125e6, *, loosen_requirements=True, ss_disabled_fallback=False):
         self._clock_frequency = ss_clock_frequency
         self._loosen_requirements = loosen_requirements
+        # With a USB 2.0 fallback [USB3.2r1: 7.5.1.2, 7.5.4, 10.18], a Polling timeout (including no
+        # LFPS at all) leads to eSS.Disabled, and a USB 2.0 bus reset retries up to three times.
+        # Without one, we retry training forever.
+        self._ss_disabled_fallback = ss_disabled_fallback
+
+        # SuperSpeed availability, for a USB 2.0 interface: connect USB 2.0 while `ss_disabled`;
+        # disconnect it when `ss_training` (Polling) after a USB 2.0 bus reset.
+        self.usb2_bus_reset = Signal()   # i, strobe: a USB 2.0 bus reset was received
+        self.ss_disabled    = Signal()   # o
+        self.ss_training    = Signal()   # o
 
         #
         # I/O port.
@@ -240,6 +250,18 @@ class LTSSMController(Elaboratable):
                 transition_to_state(to)
 
 
+        def polling_failure(default):
+            """ The state a Polling substate timeout leads to: eSS.Disabled for a peripheral with a
+            USB 2.0 fallback [USB3.2r1: 7.5.4, 10.18.2], else (LUNA's retry) `default`. """
+            return "SS.Disabled.Default" if self._ss_disabled_fallback else default
+
+
+        # eSS.Disabled entries since the last successful training (tDisabledCount [7.5.1.2.2]).
+        disabled_count = Signal(range(4))
+        with m.If(self.entering_u0):
+            m.d.ss += disabled_count.eq(0)
+
+
         def handle_warm_resets():
             """ FSM helper that automatically moves back to the Rx.Detect.Reset state when appropriate."""
 
@@ -303,6 +325,11 @@ class LTSSMController(Elaboratable):
         tasks_on_entry['Hot Reset.Active'] = [
             ts2_seen                  .eq(0),
             self.request_hot_reset    .eq(1)
+        ]
+
+        # tDisabledCount is incremented on entry to eSS.Disabled.Default [7.5.1.2.2].
+        tasks_on_entry['SS.Disabled.Default'] = [
+            disabled_count.eq(Mux(disabled_count == 3, 3, disabled_count + 1)),
         ]
 
 
@@ -406,10 +433,16 @@ class LTSSMController(Elaboratable):
 
 
                 # If we've never seen polling, we'll exit to Compliance once this passes. [USB 3.2r1: 7.5.4.3]
-                with m.If(~polling_seen):
-                    transition_on_timeout(360e-3, to="Compliance")
-                with m.Else():
+                # With a USB 2.0 fallback, no LFPS at all means no SuperSpeed partner: without far-end
+                # receiver detection, a USB 2.0-only cable looks like a passive test load. Set
+                # LUNA_COMPLIANCE to allow Compliance.
+                if self._ss_disabled_fallback and not os.getenv('LUNA_COMPLIANCE'):
                     transition_on_timeout(360e-3, to="SS.Disabled.Default")
+                else:
+                    with m.If(~polling_seen):
+                        transition_on_timeout(360e-3, to="Compliance")
+                    with m.Else():
+                        transition_on_timeout(360e-3, to="SS.Disabled.Default")
 
 
 
@@ -443,7 +476,7 @@ class LTSSMController(Elaboratable):
 
                 # If we don't achieve link training within 12mS, we'll assume that we've lost our
                 # link partner. We'll start our process again from the beginning.
-                transition_on_timeout(12e-3, to="Rx.Detect.Active")
+                transition_on_timeout(12e-3, to=polling_failure("Rx.Detect.Active"))
 
                 #
                 # The specification allows us to move on to Polling.Configuration as soon as we
@@ -484,7 +517,7 @@ class LTSSMController(Elaboratable):
 
                 # If we don't achieve link training within 12mS, we'll assume that we've lost our
                 # link partner. We'll start our process again from the beginning.
-                transition_on_timeout(12e-3, to="Rx.Detect.Active")
+                transition_on_timeout(12e-3, to=polling_failure("Rx.Detect.Active"))
 
                 # If we've finished sending the requisite amount of TS2s and we've seen TS2s from the
                 # other side, we know that both sides are finished with the core link training.
@@ -540,7 +573,7 @@ class LTSSMController(Elaboratable):
 
                 # If we don't see that logical idle within 2ms, something's gone wrong. We'll need to
                 # start our connection process from the beginning.
-                transition_on_timeout(2e-3, to="Rx.Detect.Reset")
+                transition_on_timeout(2e-3, to=polling_failure("Rx.Detect.Reset"))
 
 
             # U0 -- our primary active USB state, in which we've completed link bringup and now are
@@ -808,7 +841,13 @@ class LTSSMController(Elaboratable):
                     self.engage_terminations   .eq(0)
                 ]
 
-                # FIXME: transition to SS.Disabled.Error if we get here three times without success.
+                # Peripheral upstream port [USB3.2r1: 7.5.1.2.3]: a USB 2.0 bus reset retries
+                # SuperSpeed (Rx.Detect) while tDisabledCount < 3; at 3, eSS.Disabled.Error.
+                if self._ss_disabled_fallback:
+                    with m.If(disabled_count == 3):
+                        transition_to_state("SS.Disabled.Error")
+                    with m.Elif(self.usb2_bus_reset):
+                        transition_to_state("Rx.Detect.Reset")
 
 
             # SS.Disabled.Error -- the SuperSpeed portion of our link is disabled; we'll remove
@@ -820,6 +859,17 @@ class LTSSMController(Elaboratable):
                     self.tx_electrical_idle    .eq(1),
                     self.engage_terminations   .eq(0)
                 ]
+
+        # SuperSpeed availability, for a USB 2.0 interface. Training [10.18.2] counts from
+        # Polling.RxEQ, once the LFPS handshake has succeeded: Polling.LFPS alone doesn't show a
+        # SuperSpeed partner.
+        def any_state(predicate):
+            return Cat(ongoing for name, ongoing in zip(self.STATES, state_ongoing)
+                if predicate(name)).any()
+        m.d.comb += [
+            self.ss_disabled.eq(any_state(lambda name: name.startswith("SS.Disabled"))),
+            self.ss_training.eq(any_state(lambda name: name.startswith("Polling") and name != "Polling.LFPS")),
+        ]
 
         for index, ongoing in enumerate(state_ongoing):
             with m.If(ongoing):
