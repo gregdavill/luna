@@ -45,6 +45,31 @@ class RawHeaderPacketReceiverTest(LunaSSGatewareTestCase):
 
 
     @ss_domain_test_case
+    def test_back_to_back_packet_receive(self):
+        dut  = self.dut
+        packet = [
+            # data       ctrl
+            (0xF7FBFBFB, 0b1111),
+            (0x00000280, 0b0000),
+            (0x00010004, 0b0000),
+            (0x00000000, 0b0000),
+            (0x10001845, 0b0000),
+        ]
+
+        # Two packets with no gap: the second HPSTART arrives while the first is being checked.
+        # Both must be received.
+        received = 0
+        for data, ctrl in packet + packet + [(0, 0)]*3:
+            yield dut.sink.data.eq(data)
+            yield dut.sink.ctrl.eq(ctrl)
+            yield
+            received += (yield dut.new_packet)
+            self.assertEqual((yield dut.bad_packet),   0)
+            self.assertEqual((yield dut.bad_sequence), 0)
+        self.assertEqual(received, 2)
+
+
+    @ss_domain_test_case
     def test_bad_sequence_receive(self):
         dut  = self.dut
 

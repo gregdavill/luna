@@ -154,7 +154,13 @@ class RawHeaderPacketReceiver(Elaboratable):
                         self.packet      .eq(packet)
                     ]
 
-                m.next = "WAIT_FOR_HPSTART"
+                # The next header packet may start right away (e.g. back-to-back ACK TPs); don't
+                # miss its HPSTART.
+                with m.If(stream_matches_symbols(sink, SHP, SHP, SHP, EPF)):
+                    m.d.comb += crc16.clear.eq(1)
+                    m.next = "RECEIVE_DW0"
+                with m.Else():
+                    m.next = "WAIT_FOR_HPSTART"
 
 
         return m
