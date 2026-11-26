@@ -180,7 +180,9 @@ class RawPacketTransmitter(Elaboratable):
                     # or if we're sending a ZLP, follow on immediately with a Data Packet Payload.
                     was_data_header = (header.dw0[ 0: 4] == HeaderPacketType.DATA)
                     with m.If(was_data_header):
-                        m.d.ss += packet_is_zlp.eq(self.data_sink.valid == 0)
+                        # A ZLP is a DPH with a Data Length of zero. (Our data sink may already
+                        # hold the next packet's data.)
+                        m.d.ss += packet_is_zlp.eq(header.dw1[16:32] == 0)
                         m.next = "START_DPP"
 
                     # Otherwise, we're done!
