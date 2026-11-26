@@ -164,6 +164,10 @@ class USB3ControlEndpoint(Elaboratable):
             interface.config_changed       .eq(request_interface.config_changed),
             interface.new_config           .eq(request_interface.new_config),
 
+            # Endpoint halt / sequence state, for the other endpoints.
+            interface.endpoint_halted          .eq(request_interface.endpoint_halted),
+            interface.endpoint_sequence_reset  .eq(request_interface.endpoint_sequence_reset),
+
         ]
 
         #

@@ -89,8 +89,15 @@ class SuperSpeedEndpointInterface:
 
         # Endpoint state.
         self.ep_reset              = Signal()
+        # Halted endpoints, and sequence number reset strobes; one bit per endpoint, 2 x number +
+        # direction (IN: 1).
+        self.ep_halted             = Signal(32)
+        self.ep_sequence_reset     = Signal(32)
 
         # Typically only used for control endpoints.
+        # Halt and sequence reset state for every endpoint, as above.
+        self.endpoint_halted         = Signal(32)
+        self.endpoint_sequence_reset = Signal(32)
         self.active_address        = Signal(7)
         self.address_changed       = Signal()
         self.new_address           = Signal(7)
@@ -182,6 +189,15 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
         ep_reset = Signal()
         m.d.ss += ep_reset.eq(shared.config_changed)
 
+        # Endpoint halt / sequence resets, from the control endpoint(s); registered (likewise).
+        halted, sequence_reset = C(0, 32), C(0, 32)
+        for interface in self._interfaces:
+            halted         = halted | interface.endpoint_halted
+            sequence_reset = sequence_reset | interface.endpoint_sequence_reset
+        ep_halted         = Signal(32)
+        ep_sequence_reset = Signal(32)
+        m.d.ss += [ep_halted.eq(halted), ep_sequence_reset.eq(sequence_reset)]
+
         for interface in self._interfaces:
             m.d.comb += [
 
@@ -197,6 +213,8 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
 
                 # State signals.
                 interface.ep_reset               .eq(ep_reset),
+                interface.ep_halted              .eq(ep_halted),
+                interface.ep_sequence_reset      .eq(ep_sequence_reset),
                 interface.tx_idle                .eq(shared.tx_idle),
                 interface.active_config          .eq(shared.active_config),
                 interface.active_address         .eq(shared.active_address)

@@ -96,6 +96,11 @@ class SuperSpeedRequestHandlerInterface:
         self.address_changed       = Signal()
         self.new_address           = Signal(7)
 
+        # Endpoint state, outputs from handler; one bit per endpoint, 2 x number + direction (IN: 1).
+        # Set for each halted endpoint, and strobed to restart an endpoint's sequence numbers.
+        self.endpoint_halted         = Signal(32)
+        self.endpoint_sequence_reset = Signal(32)
+
         self.active_config         = Signal(8)
         self.config_changed        = Signal()
         self.new_config            = Signal(8)
@@ -318,6 +323,16 @@ class SuperSpeedRequestHandlerMultiplexer(Elaboratable):
             when='config_changed',
             multiplex=['config_changed', 'new_config']
         )
+
+        # Endpoint state: from any handler (normally only the standard request handler drives it).
+        halted, sequence_reset = C(0, 32), C(0, 32)
+        for interface in self._interfaces:
+            halted         = halted | interface.endpoint_halted
+            sequence_reset = sequence_reset | interface.endpoint_sequence_reset
+        m.d.comb += [
+            shared.endpoint_halted          .eq(halted),
+            shared.endpoint_sequence_reset  .eq(sequence_reset),
+        ]
 
         #
         # Multiplex each of our transmit interfaces.

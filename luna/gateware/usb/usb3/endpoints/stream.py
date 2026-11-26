@@ -67,13 +67,15 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
         "nrdy",         # NRDY sent.
         "erdy",         # ERDY sent.
         "packet",       # Data packet (or ZLP) started.
-        "ep_reset",     # Endpoint reset.
+        "ep_reset",     # Endpoint reset (configuration change, or sequence reset).
+        "stall",        # STALL sent (halted).
     ]
     # Debug state (`debug_state`, LSB first): (name, width).
     DEBUG_STATE = [
         ("ack_seq", 5), ("send_seq", 5), ("fill_seq", 5), ("num_p", 5),
         ("flow_controlled", 1), ("nrdy_pending", 1),
         ("last_ack_seq", 5), ("last_ack_nump", 5), ("last_ack_retry", 1),
+        ("halted", 1),
     ]
 
     def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1):
@@ -105,6 +107,12 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
         handshakes_out = interface.handshakes_out
         in_stream      = self.stream
         out_stream     = interface.tx
+
+        # Our halt and sequence reset state [USB3.2r1: 9.4.5]. A sequence reset restarts at zero, as
+        # a configuration change does, and drops unacknowledged packets.
+        state_bit = 2 * self._endpoint_number + 1
+        halted    = interface.ep_halted[state_bit]
+        reset     = interface.ep_reset | interface.ep_sequence_reset[state_bit]
 
         MPS        = self._max_packet_size
         SLOTS      = self._slots
@@ -164,7 +172,7 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
             new_bytes           .eq(fill_bytes + in_bytes),
         ]
 
-        with m.If(interface.ep_reset):
+        with m.If(reset):
             m.d.ss += [fill_seq.eq(0), fill_bytes.eq(0), zlp_pending.eq(0)]
         with m.Elif(write_port.en):
             with m.If(in_stream.last | (new_bytes == MPS)):
@@ -205,11 +213,13 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
         start_packet  = Signal()       # From the transmit FSM: send_seq advances.
         nrdy_done     = Signal()
         erdy_done     = Signal()
+        stall_done    = Signal()
+        stall_pending = Signal()
 
-        with m.If(interface.ep_reset):
+        with m.If(reset):
             m.d.ss += [
                 ack_seq.eq(0), send_seq.eq(0), num_p.eq(0),
-                flow_controlled.eq(0), nrdy_pending.eq(0),
+                flow_controlled.eq(0), nrdy_pending.eq(0), stall_pending.eq(0),
             ]
         with m.Else():
             # NRDY/ERDY completions first: an ACK in the same cycle is newer and takes precedence.
@@ -218,6 +228,8 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
                 m.d.ss += [nrdy_pending.eq(0), flow_controlled.eq(1), num_p.eq(0)]
             with m.If(erdy_done):
                 m.d.ss += flow_controlled.eq(0)
+            with m.If(stall_done):
+                m.d.ss += [stall_pending.eq(0), num_p.eq(0)]
 
             with m.If(ack_received & ack_in_range):
                 new_send_seq = Mux(ack_retry, ack_seq_in, send_seq)
@@ -226,10 +238,15 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
                     num_p     .eq(ack_nump),
                     send_seq  .eq(new_send_seq),
                 ]
-                # A request with nothing left to send: NRDY.
                 requesting      = ack_nump != 0
-                nothing_to_send = (dist(fill_seq, new_send_seq) == 0) & (ack_seq_in == new_send_seq)
-                with m.If(requesting & nothing_to_send):
+                all_acked       = (ack_seq_in == new_send_seq)
+                nothing_to_send = (dist(fill_seq, new_send_seq) == 0) & all_acked
+                with m.If(requesting & halted):
+                    # Halted: STALL, once the last DP sent is acknowledged [Table 8-27].
+                    with m.If(all_acked):
+                        m.d.ss += stall_pending.eq(1)
+                # A request with nothing left to send: NRDY.
+                with m.Elif(requesting & nothing_to_send):
                     m.d.ss += nrdy_pending.eq(1)
                 with m.Elif(requesting):
                     # The host polls us again: no ERDY needed.
@@ -247,12 +264,17 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
             erdy_packets                      .eq(Mux(available > self._max_burst, self._max_burst, available)),
             handshakes_out.number_of_packets  .eq(erdy_packets),
         ]
-        with m.If(nrdy_pending):
+        with m.If(stall_pending):
+            m.d.comb += [
+                handshakes_out.send_stall .eq(1),
+                stall_done                .eq(handshakes_out.done),
+            ]
+        with m.Elif(nrdy_pending):
             m.d.comb += [
                 handshakes_out.send_nrdy  .eq(1),
                 nrdy_done                 .eq(handshakes_out.done),
             ]
-        with m.Elif(flow_controlled & (available != 0)):
+        with m.Elif(flow_controlled & (available != 0) & ~halted):
             m.d.comb += [
                 handshakes_out.send_erdy  .eq(1),
                 erdy_done                 .eq(handshakes_out.done),
@@ -276,7 +298,7 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
         ]
 
         can_start = (interface.tx_idle & (available != 0) & in_window & ~flow_controlled &
-            ~nrdy_pending & ~(ack_received & ack_in_range) & ~interface.ep_reset)
+            ~nrdy_pending & ~stall_pending & ~halted & ~(ack_received & ack_in_range) & ~reset)
 
         #
         # Debug.
@@ -293,12 +315,14 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
             "nrdy":      nrdy_done,
             "erdy":      erdy_done,
             "packet":    start_packet,
-            "ep_reset":  interface.ep_reset,
+            "ep_reset":  reset,
+            "stall":     stall_done,
         }
         state = {
             "ack_seq": ack_seq, "send_seq": send_seq, "fill_seq": fill_seq, "num_p": num_p,
             "flow_controlled": flow_controlled, "nrdy_pending": nrdy_pending,
             "last_ack_seq": last_ack_seq, "last_ack_nump": last_ack_nump, "last_ack_retry": last_ack_retry,
+            "halted": halted,
         }
         m.d.comb += [
             self.debug_events.eq(Cat(events[name] for name in self.DEBUG_EVENTS)),
@@ -378,7 +402,10 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
     NumP [8.10.2.1] is what can be received from that ACK's sequence number on: free slots plus the
     packets already received beyond it (at most ``max_burst``); it decreases by one per ACK (unless
     slots are freed), as required. NumP = 0 puts the endpoint in flow control (ERDY follows).
-    Not supported: deferred DPHs (hubs), endpoint halt (STALL).
+
+    Halted (``interface.ep_halted``, SetFeature(ENDPOINT_HALT)): DPs are discarded, STALL. A
+    sequence reset (ClearFeature(ENDPOINT_HALT), SetInterface) restarts the sequence numbers at 0;
+    packets already received (ACK'd) are still delivered. Not supported: deferred DPHs (hubs).
 
     Attributes
     ----------
@@ -444,13 +471,21 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
         #
         # State.
         #
-        expected_seq = Signal(SEQ_BITS)  # Next packet expected from the host.
-        read_seq     = Signal(SEQ_BITS)  # Oldest packet not delivered: [read_seq, expected_seq) full.
+        # Our halt and sequence reset state [USB3.2r1: 9.4.5]. A sequence reset restarts at zero;
+        # packets already ACK'd are still delivered.
+        state_bit      = 2 * self._endpoint_number
+        halted         = interface.ep_halted[state_bit]
+        sequence_reset = interface.ep_reset | interface.ep_sequence_reset[state_bit]
+
+        expected_seq = Signal(SEQ_BITS)       # Next packet expected from the host.
+        # Ring positions, separate from sequence numbers (which restart on a sequence reset).
+        write_pos    = Signal(SLOT_BITS + 1)  # Next slot to fill.
+        read_pos     = Signal(SLOT_BITS + 1)  # Oldest packet not delivered: [read_pos, write_pos).
         lengths      = Array(Signal(range(MPS + 1), name=f"length{i}") for i in range(SLOTS))
 
         occupied     = Signal(range(SLOTS + 1))
         free         = Signal(range(SLOTS + 1))
-        m.d.comb += [occupied.eq(dist(expected_seq, read_seq)), free.eq(SLOTS - occupied)]
+        m.d.comb += [occupied.eq((write_pos - read_pos)[:SLOT_BITS + 1]), free.eq(SLOTS - occupied)]
 
         def nump(count):
             """ NumP for `count` receivable packets: at most max_burst. """
@@ -465,12 +500,14 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
         # (or, for a zero-length packet, with its completion): the packet is classified then, from
         # the header, and the decision kept for the rest of the packet.
         #
-        DISCARD, ACCEPT, REFUSE = range(3)
+        DISCARD, ACCEPT, REFUSE, HALT = range(4)
         header_for_us = ((header.endpoint_number == self._endpoint_number) &
                          (header.direction == USBDirection.OUT) & ~header.setup)
         header_kind   = Signal(2)
         with m.If((header.data_sequence != expected_seq) | (header.data_length > MPS)):
             m.d.comb += header_kind.eq(DISCARD)   # Invalid DPH: discard, no response.
+        with m.Elif(halted):
+            m.d.comb += header_kind.eq(HALT)      # Halted: discard, STALL.
         with m.Elif(occupied < SLOTS):
             m.d.comb += header_kind.eq(ACCEPT)
         with m.Else():
@@ -494,7 +531,7 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
         writing = rx_for_us & (rx_kind == ACCEPT) & rx.valid.any() & (rx_words < WORDS)
         m.d.comb += [
             write_port.en    .eq(writing),
-            write_port.addr  .eq(Cat(rx_words[:WORD_BITS], slot(expected_seq))),
+            write_port.addr  .eq(Cat(rx_words[:WORD_BITS], slot(write_pos))),
             write_port.data  .eq(rx.data),
         ]
 
@@ -506,16 +543,18 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
         accepted       = Signal()
         errored        = Signal()
         refused        = Signal()
+        stalled        = Signal()
         accepted_bytes = Signal(range(MPS + 1))
         m.d.ss += [
-            accepted       .eq(packet_done & (rx_kind == ACCEPT) & ~interface.ep_reset),
-            errored        .eq(packet_bad  & (rx_kind == ACCEPT) & ~interface.ep_reset),
-            refused        .eq((packet_done | packet_bad) & (rx_kind == REFUSE) & ~interface.ep_reset),
+            accepted       .eq(packet_done & (rx_kind == ACCEPT) & ~sequence_reset),
+            errored        .eq(packet_bad  & (rx_kind == ACCEPT) & ~sequence_reset),
+            refused        .eq((packet_done | packet_bad) & (rx_kind == REFUSE) & ~sequence_reset),
+            stalled        .eq((packet_done | packet_bad) & (rx_kind == HALT) & ~sequence_reset),
             accepted_bytes .eq(rx_bytes),
         ]
 
         m.d.ss += [
-            for_us_held  .eq(rx_for_us & ~packet_done & ~packet_bad & ~interface.ep_reset),
+            for_us_held  .eq(rx_for_us & ~packet_done & ~packet_bad & ~sequence_reset),
             kind_held    .eq(rx_kind),
             bytes_held   .eq(rx_bytes + Mux(writing, in_bytes, 0)),
             words_held   .eq(rx_words + writing),
@@ -529,10 +568,11 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
                                             # due for [ack_seq, expected_seq).
         retry_pending   = Signal()
         nrdy_pending    = Signal()
+        stall_pending   = Signal()
         flow_controlled = Signal()          # NRDY or NumP = 0 sent: ERDY due once there's room.
-        consumed        = Signal()          # From the delivery path: read_seq advances.
+        consumed        = Signal()          # From the delivery path: read_pos advances.
 
-        REQ_ACK, REQ_NRDY, REQ_ERDY = range(3)
+        REQ_ACK, REQ_NRDY, REQ_ERDY, REQ_STALL = range(4)
         request_kind  = Signal(2)
         request_next  = Signal(SEQ_BITS)
         request_retry = Signal()
@@ -552,13 +592,16 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
 
         with m.FSM(domain="ss", name="handshake"):
             with m.State("IDLE"):
-                with m.If(interface.ep_reset):
+                with m.If(sequence_reset):
                     pass
                 with m.Elif(ack_seq != expected_seq):
                     m.d.ss += [
                         request_kind.eq(REQ_ACK), request_next.eq(ack_seq + 1),
                         request_retry.eq(0), request_nump.eq(nump(receivable)),
                     ]
+                    m.next = "REQUEST"
+                with m.Elif(stall_pending):
+                    m.d.ss += [request_kind.eq(REQ_STALL), stall_pending.eq(0)]
                     m.next = "REQUEST"
                 with m.Elif(retry_pending):
                     m.d.ss += [
@@ -570,7 +613,7 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
                 with m.Elif(nrdy_pending):
                     m.d.ss += [request_kind.eq(REQ_NRDY), nrdy_pending.eq(0)]
                     m.next = "REQUEST"
-                with m.Elif(flow_controlled & (free != 0)):
+                with m.Elif(flow_controlled & (free != 0) & ~halted):
                     m.d.ss += [request_kind.eq(REQ_ERDY), request_nump.eq(nump(free))]
                     m.next = "REQUEST"
 
@@ -579,6 +622,7 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
                     handshakes_out.send_ack   .eq(request_kind == REQ_ACK),
                     handshakes_out.send_nrdy  .eq(request_kind == REQ_NRDY),
                     handshakes_out.send_erdy  .eq(request_kind == REQ_ERDY),
+                    handshakes_out.send_stall .eq(request_kind == REQ_STALL),
                 ]
                 with m.If(handshakes_out.done):
                     with m.If(request_kind == REQ_ACK):
@@ -591,27 +635,33 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
                     with m.If(request_kind == REQ_ERDY):
                         m.d.ss += flow_controlled.eq(0)
                     m.next = "IDLE"
-                with m.If(interface.ep_reset):
+                with m.If(sequence_reset):
                     m.next = "IDLE"
 
         # Packet outcomes (after the handshake FSM: these win over its updates in the same cycle).
-        with m.If(interface.ep_reset):
+        with m.If(sequence_reset):
             m.d.ss += [
                 expected_seq.eq(0), ack_seq.eq(0),
-                retry_pending.eq(0), nrdy_pending.eq(0), flow_controlled.eq(0),
+                retry_pending.eq(0), nrdy_pending.eq(0), stall_pending.eq(0), flow_controlled.eq(0),
             ]
+            # A configuration change also empties the buffer.
+            with m.If(interface.ep_reset):
+                m.d.ss += write_pos.eq(0)
         with m.Else():
             with m.If(accepted):
                 m.d.ss += [
-                    lengths[slot(expected_seq)]  .eq(accepted_bytes),
-                    expected_seq                 .eq(expected_seq + 1),
+                    lengths[slot(write_pos)]  .eq(accepted_bytes),
+                    write_pos                 .eq(write_pos + 1),
+                    expected_seq              .eq(expected_seq + 1),
                     # The host is sending again, and we took it: re-evaluated, not flow controlled.
-                    flow_controlled              .eq(0),
+                    flow_controlled           .eq(0),
                 ]
             with m.If(errored):
                 m.d.ss += retry_pending.eq(1)
             with m.If(refused):
                 m.d.ss += nrdy_pending.eq(1)
+            with m.If(stalled):
+                m.d.ss += stall_pending.eq(1)
 
         #
         # Delivery path.
@@ -622,27 +672,27 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
         m.d.comb += cur_words.eq((cur_len + 3) >> 2)
 
         with m.If(interface.ep_reset):
-            m.d.ss += read_seq.eq(0)
+            m.d.ss += read_pos.eq(0)
         with m.Elif(consumed):
-            m.d.ss += read_seq.eq(read_seq + 1)
+            m.d.ss += read_pos.eq(read_pos + 1)
 
         with m.FSM(domain="ss"):
             with m.State("IDLE"):
-                m.d.comb += read_port.addr.eq(Cat(C(0, WORD_BITS), slot(read_seq)))
+                m.d.comb += read_port.addr.eq(Cat(C(0, WORD_BITS), slot(read_pos)))
                 with m.If((occupied != 0) & ~interface.ep_reset):
-                    m.d.ss += [cur_len.eq(lengths[slot(read_seq)]), word_idx.eq(0)]
-                    with m.If(lengths[slot(read_seq)] == 0):
+                    m.d.ss += [cur_len.eq(lengths[slot(read_pos)]), word_idx.eq(0)]
+                    with m.If(lengths[slot(read_pos)] == 0):
                         m.d.comb += [self.zlp_received.eq(1), consumed.eq(1)]
                     with m.Else():
                         m.next = "DELIVER"
 
             with m.State("DELIVER"):
                 advance = ~out_stream.valid.any() | out_stream.ready
-                m.d.comb += read_port.addr.eq(Cat(word_idx[:WORD_BITS], slot(read_seq)))
+                m.d.comb += read_port.addr.eq(Cat(word_idx[:WORD_BITS], slot(read_pos)))
                 with m.If(advance):
                     with m.If(word_idx != cur_words):
                         last_word = (word_idx + 1 == cur_words)
-                        m.d.comb += read_port.addr.eq(Cat((word_idx + 1)[:WORD_BITS], slot(read_seq)))
+                        m.d.comb += read_port.addr.eq(Cat((word_idx + 1)[:WORD_BITS], slot(read_pos)))
                         m.d.ss += [
                             word_idx            .eq(word_idx + 1),
                             out_stream.payload  .eq(read_port.data),

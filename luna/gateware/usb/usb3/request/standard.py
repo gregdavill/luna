@@ -7,27 +7,55 @@
 
 from amaranth                 import *
 
-from usb_protocol.types       import USBStandardRequests, USBRequestType
+from usb_protocol.types       import USBStandardRequests, USBRequestType, USBRequestRecipient
 from usb_protocol.emitters    import DeviceDescriptorCollection
 
 from ..application.request    import SuperSpeedRequestHandlerInterface
 from ..application.descriptor import GetDescriptorHandler
 
 from ...stream                import SuperSpeedStreamInterface
+from ...request.standard      import endpoint_bit, parse_configurations
 from ....utils                import falling_edge_detected
 
 
+# Feature selectors [USB3.2r1: Table 9-7].
+ENDPOINT_HALT    = 0
+FUNCTION_SUSPEND = 0
+U1_ENABLE        = 48
+U2_ENABLE        = 49
+LTM_ENABLE       = 50
+
+
 class StandardRequestHandler(Elaboratable):
-    """ Pure-gateware USB3 setup request handler. Implements the standard requests required for enumeration. """
+    """ Pure-gateware USB3 setup request handler. Implements the standard requests [USB3.2r1: 9.4].
+
+    Handled: GET_STATUS (device: self powered, U1/U2/LTM enable; interface; endpoint: halt),
+    CLEAR_FEATURE / SET_FEATURE (ENDPOINT_HALT, U1_ENABLE, U2_ENABLE, LTM_ENABLE, FUNCTION_SUSPEND),
+    SET_ADDRESS, GET_DESCRIPTOR, GET_CONFIGURATION, SET_CONFIGURATION, GET_INTERFACE, SET_INTERFACE,
+    SET_ISOCH_DELAY, SET_SEL (accepted, values not kept). Others, or requests naming an interface or
+    endpoint that isn't in the configuration, get a Request Error (STALL).
+
+    Endpoint halt state is output on ``interface.endpoint_halted`` (a halted endpoint responds with
+    STALL); ClearFeature(ENDPOINT_HALT) and SetInterface reset the endpoints' sequence numbers
+    (``interface.endpoint_sequence_reset`` strobes) [9.4.5, 8.12.1]. SetConfiguration clears halts
+    (and resets all endpoints, through ``config_changed``).
+    """
 
     def __init__(self, descriptors: DeviceDescriptorCollection):
         self.descriptors = descriptors
+        configuration = parse_configurations(descriptors)
+        self._interfaces   = configuration.interfaces or {}
+        self._self_powered = configuration.self_powered
 
         #
         # I/O port
         #
         self.interface = SuperSpeedRequestHandlerInterface()
 
+        # Device feature state (reported by GET_STATUS; for link power management).
+        self.u1_enable  = Signal()
+        self.u2_enable  = Signal()
+        self.ltm_enable = Signal()
 
 
     def handle_register_write_request(self, m, new_value_signal, write_strobe, stall_condition=0):
@@ -106,6 +134,13 @@ class StandardRequestHandler(Elaboratable):
             m.next = 'IDLE'
 
 
+    def handle_request_error(self, m):
+        """ Fills in the current state with a Request Error: STALL the data or status stage. """
+        data_received = falling_edge_detected(m, self.interface.rx.valid, domain="ss")
+        with m.If(self.interface.data_requested | self.interface.status_requested | data_received):
+            m.d.comb += self.interface.handshakes_out.send_stall.eq(1)
+            m.next = 'IDLE'
+
 
     def elaborate(self, platform):
         m = Module()
@@ -135,6 +170,49 @@ class StandardRequestHandler(Elaboratable):
         ]
 
 
+        #
+        # Device state: endpoint halts, alternate settings, device features.
+        #
+        configured = (interface.active_config != 0)
+
+        halted = Signal(32)
+        m.d.comb += interface.endpoint_halted.eq(halted)
+
+        # Alternate settings, per interface with more than one.
+        alternate = {number: Signal(8, name=f"alternate_setting_{number}")
+            for number, settings in self._interfaces.items() if len(settings) > 1}
+
+        # Endpoint addressed by wIndex (endpoint recipients).
+        endpoint_address = setup.index[0:8]
+        is_endpoint_zero = (endpoint_address & 0x7F) == 0
+        endpoint_known   = Signal()
+        all_endpoints = sorted({address for settings in self._interfaces.values()
+            for endpoints in settings.values() for address in endpoints})
+        if all_endpoints:
+            with m.Switch(endpoint_address):
+                for address in all_endpoints:
+                    with m.Case(address):
+                        m.d.comb += endpoint_known.eq(1)
+        endpoint_index = Cat(endpoint_address[7], endpoint_address[0:4])
+
+        # Interface addressed by wIndex (interface recipients).
+        interface_number = setup.index[0:8]
+        interface_known  = Signal()
+        current_alternate = Signal(8)
+        if self._interfaces:
+            with m.Switch(interface_number):
+                for number in self._interfaces:
+                    with m.Case(number):
+                        m.d.comb += interface_known.eq(1)
+                        if number in alternate:
+                            m.d.comb += current_alternate.eq(alternate[number])
+
+        # SetConfiguration clears all endpoint halts (and alternate settings).
+        with m.If(interface.config_changed):
+            m.d.ss += halted.eq(0)
+            m.d.ss += [signal.eq(0) for signal in alternate.values()]
+
+
         ##
         ## Handlers.
         ##
@@ -152,6 +230,10 @@ class StandardRequestHandler(Elaboratable):
 
                             with m.Case(USBStandardRequests.GET_STATUS):
                                 m.next = 'GET_STATUS'
+                            with m.Case(USBStandardRequests.CLEAR_FEATURE):
+                                m.next = 'CLEAR_FEATURE'
+                            with m.Case(USBStandardRequests.SET_FEATURE):
+                                m.next = 'SET_FEATURE'
                             with m.Case(USBStandardRequests.SET_ADDRESS):
                                 m.next = 'SET_ADDRESS'
                             with m.Case(USBStandardRequests.SET_CONFIGURATION):
@@ -160,6 +242,10 @@ class StandardRequestHandler(Elaboratable):
                                 m.next = 'GET_DESCRIPTOR'
                             with m.Case(USBStandardRequests.GET_CONFIGURATION):
                                 m.next = 'GET_CONFIGURATION'
+                            with m.Case(USBStandardRequests.GET_INTERFACE):
+                                m.next = 'GET_INTERFACE'
+                            with m.Case(USBStandardRequests.SET_INTERFACE):
+                                m.next = 'SET_INTERFACE'
                             with m.Case(USBStandardRequests.SET_ISOCH_DELAY):
                                 m.next = 'SET_ISOCH_DELAY'
                             with m.Case(USBStandardRequests.SET_SEL):
@@ -168,12 +254,80 @@ class StandardRequestHandler(Elaboratable):
                                 m.next = 'UNHANDLED'
 
 
-                # GET_STATUS -- Fetch the device's status.
-                # For now, we'll always return '0'.
+                # GET_STATUS -- Fetch the status of the device, an interface or an endpoint [9.4.5].
                 with m.State('GET_STATUS'):
-                    # TODO: handle reporting endpoint stall status
-                    # TODO: copy the remote wakeup and bus-powered attributes from bmAttributes of the relevant descriptor?
-                    self.handle_simple_data_request(m, 0, length=2)
+                    status    = Signal(16)
+                    status_ok = Signal()
+                    with m.Switch(setup.recipient):
+                        with m.Case(USBRequestRecipient.DEVICE):
+                            m.d.comb += [
+                                status_ok.eq(1),
+                                status.eq(Cat(C(int(self._self_powered), 1), C(0, 1),
+                                    self.u1_enable, self.u2_enable, self.ltm_enable)),
+                            ]
+                        with m.Case(USBRequestRecipient.INTERFACE):
+                            # Function remote wake: not capable (zero).
+                            m.d.comb += status_ok.eq(interface_known & configured)
+                        with m.Case(USBRequestRecipient.ENDPOINT):
+                            with m.If(is_endpoint_zero):
+                                m.d.comb += status_ok.eq(1)
+                            with m.Elif(endpoint_known & configured):
+                                m.d.comb += [status_ok.eq(1), status.eq(halted.bit_select(endpoint_index, 1))]
+
+                    # Only STANDARD_STATUS (PTM status isn't supported).
+                    with m.If(status_ok & (setup.value[0:8] == 0)):
+                        self.handle_simple_data_request(m, status, length=2)
+                    with m.Else():
+                        self.handle_request_error(m)
+
+
+                # CLEAR_FEATURE / SET_FEATURE -- [9.4.1, 9.4.9].
+                for state, setting in (('CLEAR_FEATURE', 0), ('SET_FEATURE', 1)):
+                    with m.State(state):
+                        feature_ok = Signal(name=f"{state.lower()}_ok")
+                        with m.Switch(setup.recipient):
+                            with m.Case(USBRequestRecipient.DEVICE):
+                                with m.If(setup.value.matches(U1_ENABLE, U2_ENABLE, LTM_ENABLE)):
+                                    m.d.comb += feature_ok.eq(configured & (setup.index == 0))
+                            with m.Case(USBRequestRecipient.INTERFACE):
+                                with m.If(setup.value == FUNCTION_SUSPEND):
+                                    m.d.comb += feature_ok.eq(configured & interface_known)
+                            with m.Case(USBRequestRecipient.ENDPOINT):
+                                with m.If(setup.value == ENDPOINT_HALT):
+                                    with m.If(is_endpoint_zero):
+                                        # No functional stall on control endpoints: clearing is a
+                                        # no-op; setting it is an error.
+                                        m.d.comb += feature_ok.eq(setting == 0)
+                                    with m.Else():
+                                        m.d.comb += feature_ok.eq(configured & endpoint_known)
+
+                        with m.If(interface.status_requested):
+                            with m.If(feature_ok):
+                                m.d.comb += handshake_generator.send_ack.eq(1)
+                                with m.Switch(setup.recipient):
+                                    with m.Case(USBRequestRecipient.DEVICE):
+                                        with m.Switch(setup.value):
+                                            with m.Case(U1_ENABLE):
+                                                m.d.ss += self.u1_enable.eq(setting)
+                                            with m.Case(U2_ENABLE):
+                                                m.d.ss += self.u2_enable.eq(setting)
+                                            with m.Case(LTM_ENABLE):
+                                                m.d.ss += self.ltm_enable.eq(setting)
+                                    with m.Case(USBRequestRecipient.ENDPOINT):
+                                        with m.If(~is_endpoint_zero):
+                                            m.d.ss += halted.bit_select(endpoint_index, 1).eq(setting)
+                                            # ClearFeature(ENDPOINT_HALT): the data sequence restarts
+                                            # at zero, halted or not [9.4.5].
+                                            if setting == 0:
+                                                m.d.comb += interface.endpoint_sequence_reset.eq(
+                                                    C(1, 32) << endpoint_index)
+                            with m.Else():
+                                m.d.comb += handshake_generator.send_stall.eq(1)
+                            m.next = 'IDLE'
+
+                        with m.If(interface.data_requested):
+                            m.d.comb += handshake_generator.send_stall.eq(1)
+                            m.next = 'IDLE'
 
 
                 # SET_ADDRESS -- The host is trying to assign us an address.
@@ -211,6 +365,51 @@ class StandardRequestHandler(Elaboratable):
                     self.handle_simple_data_request(m, interface.active_config)
 
 
+                # GET_INTERFACE -- the alternate setting of an interface [9.4.4].
+                with m.State('GET_INTERFACE'):
+                    with m.If(configured & interface_known):
+                        self.handle_simple_data_request(m, current_alternate)
+                    with m.Else():
+                        self.handle_request_error(m)
+
+
+                # SET_INTERFACE -- select an alternate setting [9.4.10]: the interface's endpoints
+                # are reinitialized (halt cleared, sequence numbers zero).
+                with m.State('SET_INTERFACE'):
+                    setting_ok = Signal()
+                    endpoints  = Signal(32)
+                    with m.Switch(interface_number):
+                        for number, settings in self._interfaces.items():
+                            with m.Case(number):
+                                mask = 0
+                                for addresses in settings.values():
+                                    for address in addresses:
+                                        mask |= 1 << endpoint_bit(address)
+                                m.d.comb += [
+                                    setting_ok.eq(configured & setup.value.matches(*settings.keys())),
+                                    endpoints.eq(mask),
+                                ]
+
+                    with m.If(interface.status_requested):
+                        with m.If(setting_ok):
+                            m.d.comb += [
+                                handshake_generator.send_ack       .eq(1),
+                                interface.endpoint_sequence_reset  .eq(endpoints),
+                            ]
+                            m.d.ss += halted.eq(halted & ~endpoints)
+                            with m.Switch(interface_number):
+                                for number, signal in alternate.items():
+                                    with m.Case(number):
+                                        m.d.ss += signal.eq(setup.value[0:8])
+                        with m.Else():
+                            m.d.comb += handshake_generator.send_stall.eq(1)
+                        m.next = 'IDLE'
+
+                    with m.If(interface.data_requested):
+                        m.d.comb += handshake_generator.send_stall.eq(1)
+                        m.next = 'IDLE'
+
+
                 # SET_ISOCH_DELAY -- The host is trying to inform us of our isochronous delay.
                 with m.State('SET_ISOCH_DELAY'):
                     # TODO: store this data aside once we support ISOCH
@@ -240,11 +439,6 @@ class StandardRequestHandler(Elaboratable):
 
                 # UNHANDLED -- we've received a request we're not prepared to handle
                 with m.State('UNHANDLED'):
-
-                    # When we next have an opportunity to stall, do so, and then return to idle.
-                    data_received = falling_edge_detected(m, interface.rx.valid, domain="ss")
-                    with m.If(interface.data_requested | interface.status_requested | data_received):
-                        m.d.comb += handshake_generator.send_stall.eq(1)
-                        m.next = 'IDLE'
+                    self.handle_request_error(m)
 
         return m

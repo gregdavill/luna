@@ -240,6 +240,27 @@ def check_handshakes(handshakes, max_burst):
             previous_nump = None        # flow control / retry / halt: a new window
 
 
+STATE_BIT = 2 * EP                         # OUT endpoint's bit in ep_halted / ep_sequence_reset
+
+
+def _set_halt(value):
+    def action(ctx, bench, host):
+        ctx.set(bench.ep.interface.ep_halted, value << STATE_BIT)
+    return action
+
+
+def _sequence_reset(ctx, bench, host):
+    """ ClearFeature(ENDPOINT_HALT) (its effect): halt cleared, sequence reset strobe; the host
+    restarts its sequence numbers at 0. """
+    ctx.set(bench.ep.interface.ep_halted, 0)
+    ctx.set(bench.ep.interface.ep_sequence_reset, 1 << STATE_BIT)
+    host.clear_halt()
+
+
+def _sequence_reset_end(ctx, bench, host):
+    ctx.set(bench.ep.interface.ep_sequence_reset, 0)
+
+
 class SuperSpeedStreamOutEndpointTest(unittest.TestCase):
     def test_burst_in_order(self):
         lengths = [MPS] * 40                      # wraps the sequence number
@@ -283,6 +304,32 @@ class SuperSpeedStreamOutEndpointTest(unittest.TestCase):
         self.assertEqual(result["delivered"][words_first + 2][1], 0b0011)
         self.assertEqual(result["zlps"], 1)
         check_handshakes(result["handshakes"], 2)
+
+    def test_halt_stall_then_clear(self):
+        # SetFeature(ENDPOINT_HALT) mid-transfer: DPs get a STALL (discarded) [Table 8-29]; after
+        # ClearFeature the host restarts at sequence 0 and the rest is delivered, in order, once.
+        lengths = [MPS] * 16
+        result, host = run(lengths, max_burst=4, cycles=60000, actions={
+            1500: _set_halt(1), 12000: _sequence_reset, 12001: _sequence_reset_end})
+        kinds = [h[0] for h in result["handshakes"]]
+        self.assertEqual(kinds.count("STALL"), 1, kinds)
+        stall_at = kinds.index("STALL")
+        self.assertTrue(0 < stall_at < len(lengths), "halted too late or too early for the test")
+        self.assertEqual(delivered_words(result), expected_words(lengths))
+        # After the clear, ACKs count from sequence 0 again.
+        after = [h for h in result["handshakes"][stall_at + 1:] if h[0] == "ACK"]
+        self.assertEqual(after[0][1], 1, after[:3])
+        check_handshakes(result["handshakes"], 4)
+
+    def test_sequence_reset_keeps_received_packets(self):
+        # ClearFeature(ENDPOINT_HALT) with packets received (ACK'd) but not yet delivered (the
+        # consumer stalled): they are still delivered, then the new ones, from sequence 0.
+        lengths = [MPS] * 20
+        result, host = run(lengths, max_burst=4, stall_until=20000, cycles=60000, actions={
+            8000: _sequence_reset, 8001: _sequence_reset_end})
+        self.assertGreater(host.seq_base, 0, "the reset came before any packet was received")
+        self.assertEqual(delivered_words(result), expected_words(lengths), "packets lost or reordered")
+        check_handshakes(result["handshakes"], 4)
 
     def test_max_burst_8_random_consumer(self):
         lengths = [MPS] * 50 + [100]

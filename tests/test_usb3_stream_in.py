@@ -153,6 +153,9 @@ class SlidingHost:
         return None
 
 
+STATE_BIT = 2 * EP + 1                    # IN endpoint's bit in ep_halted / ep_sequence_reset
+
+
 class SuperSpeedStreamInEndpointTest(unittest.TestCase):
     def test_burst_window(self):
         host = SlidingHost(nump=4)
@@ -237,6 +240,53 @@ class SuperSpeedStreamInEndpointTest(unittest.TestCase):
         pkts = bench.packets
         self.assertTrue(pkts[0][2] == MPS and pkts[0][0] == 0)
         self.assertEqual(pkts[1], (1, [], 0), pkts[1][:1] + (pkts[1][2],))
+
+    def test_halt_stall_and_sequence_reset(self):
+        # Halted (SetFeature(ENDPOINT_HALT)) during a stream: no new packets; the next request, once
+        # every packet sent is acknowledged, gets a STALL [Table 8-27]. ClearFeature: the sequence
+        # restarts at 0 [9.4.5]; the host asks again from 0 and gets packets.
+        state = {"phase": 0, "acked": 0}
+        nump = 4
+
+        def host(b, cycle):
+            ctx = b.ctx
+            if cycle == 600:                        # (the ring has packets by then: no NRDY/ERDY)
+                return (0, nump, 0)
+            if state["phase"] == 0 and len(b.packets) >= 6:
+                ctx.set(b.dut.interface.ep_halted, 1 << STATE_BIT)
+                state["phase"], state["halt_packets"] = 1, len(b.packets)
+            if state["phase"] == 1 and any(e[0] == "STALL" for e in b.events):
+                state["phase"], state["stall_packets"] = 2, len(b.packets)
+                # ClearFeature(ENDPOINT_HALT): halt cleared, sequence reset strobe.
+                ctx.set(b.dut.interface.ep_halted, 0)
+                ctx.set(b.dut.interface.ep_sequence_reset, 1 << STATE_BIT)
+                state["reset_at"] = cycle
+                return None
+            if state["phase"] == 2:
+                if cycle == state["reset_at"] + 1:
+                    ctx.set(b.dut.interface.ep_sequence_reset, 0)
+                if cycle == state["reset_at"] + 1200:  # (the dropped ring has refilled)
+                    state["phase"], state["acked"] = 3, 0
+                    b.reset_index = len(b.packets)
+                    return (0, nump, 0)             # a new transfer, from sequence 0
+                return None
+            # ACK each packet received, some time after (keeps requesting: NumP > 0).
+            base = b.reset_index if state["phase"] == 3 else 0
+            if state["acked"] < len(b.packets) - base and cycle % 5 == 0:
+                state["acked"] += 1
+                return (state["acked"] % 32, nump, 0)
+            return None
+
+        bench = simulate(Bench(max_burst=4), 8000, host)
+        self.assertEqual(state["phase"], 3, state)
+        stalls = [e for e in bench.events if e[0] == "STALL"]
+        self.assertEqual(len(stalls), 1, bench.events)
+        # No new packet after the halt, other than one already being sent.
+        self.assertLessEqual(state["stall_packets"], state["halt_packets"] + 1, state)
+        check_stream(bench.packets[:state["stall_packets"]])
+        after = bench.packets[bench.reset_index:]
+        self.assertGreaterEqual(len(after), 4)
+        self.assertEqual([seq for seq, _, _ in after[:4]], [0, 1, 2, 3], "sequence not restarted at 0")
 
 
 if __name__ == "__main__":

@@ -308,7 +308,7 @@ class TransactionPacketGenerator(Elaboratable):
             with m.State("SEND_STALL"):
                 send_packet(ACKHeaderPacket,
                     subtype           = TransactionPacketSubtype.STALL,
-                    direction         = USBDirection.OUT,
+                    direction         = tp_direction,   # The endpoint's (control endpoints: OUT).
                     number_of_packets = 1,
                 )
 
