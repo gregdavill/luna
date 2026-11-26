@@ -343,7 +343,11 @@ class TransactionPacketReceiver(Elaboratable):
         m = Module()
 
         header_sink = self.header_sink
-        interface   = self.interface
+
+        # Decode from the header queue combinationally, then register our outputs: the queue's
+        # output mux otherwise feeds every consumer's state in one cycle (125MHz timing).
+        interface   = HandshakeReceiverInterface()
+        m.d.ss += self.interface.eq(interface)
 
         # Figure out the vitals for the relevant packet.
         new_packet = header_sink.valid
