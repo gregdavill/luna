@@ -310,3 +310,300 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
                         m.next = "IDLE"
 
         return m
+
+
+class SuperSpeedStreamOutEndpoint(Elaboratable):
+    """ Endpoint interface that receives a data stream from a host (bulk OUT), with bursting.
+
+    Received packets are buffered in a ring of 2 x ``max_burst`` (at least 2, at most 16) slots
+    indexed by sequence number, and delivered on ``stream``; the last word of a short packet (the end
+    of a USB transfer) carries ``last``; zero-length packets pulse ``zlp_received``.
+
+    Data packets are answered per [USB3.2r1: 8.11.3, Table 8-29]:
+
+    - invalid DPH (not the expected sequence number, or longer than ``max_packet_size``): discarded,
+      no response (this covers DPs the host had in flight after a Retry or an NRDY);
+    - no buffer: discarded, NRDY; then ERDY once the consumer has freed a slot [8.10.1];
+    - DPP error (CRC, ...): discarded, ACK with Retry and the expected sequence number;
+    - otherwise: accepted, ACK with the next sequence number. One ACK per DP, in order.
+
+    NumP [8.10.2.1] is what can be received from that ACK's sequence number on: free slots plus the
+    packets already received beyond it (at most ``max_burst``); it decreases by one per ACK (unless
+    slots are freed), as required. NumP = 0 puts the endpoint in flow control (ERDY follows).
+    Not supported: deferred DPHs (hubs), endpoint halt (STALL).
+
+    Attributes
+    ----------
+    stream: SuperSpeedStreamInterface, output stream
+        The data received from the host.
+    zlp_received: Signal(), output
+        Strobe: a zero-length packet was received (end of a transfer with no data).
+    interface: SuperSpeedEndpointInterface
+        Communications link to our USB device.
+
+    Parameters
+    ----------
+    endpoint_number: int
+        The endpoint number (not address) this endpoint should respond to.
+    max_packet_size: int
+        The maximum packet size for this endpoint (wMaxPacketSize).
+    max_burst: int
+        Maximum burst size (packets: 1, 2, 4, 8 or 16): bMaxBurst + 1.
+    """
+
+    SEQUENCE_NUMBER_BITS = 5
+
+    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1):
+        if max_burst not in (1, 2, 4, 8, 16):
+            raise ValueError(f"max_burst must be 1, 2, 4, 8 or 16, not {max_burst}")
+        if max_packet_size % 4:
+            raise ValueError("max_packet_size must be a multiple of 4")
+        self._endpoint_number = endpoint_number
+        self._max_packet_size = max_packet_size
+        self._max_burst       = max_burst
+        self._slots           = min(16, max(2, 2 * max_burst))
+
+        #
+        # I/O port
+        #
+        self.stream       = SuperSpeedStreamInterface()
+        self.zlp_received = Signal()
+        self.interface    = SuperSpeedEndpointInterface()
+
+
+    def elaborate(self, platform):
+        m = Module()
+
+        interface      = self.interface
+        handshakes_out = interface.handshakes_out
+        rx             = interface.rx
+        header         = interface.rx_header
+        out_stream     = self.stream
+
+        MPS        = self._max_packet_size
+        SLOTS      = self._slots
+        SLOT_BITS  = (SLOTS - 1).bit_length()
+        WORDS      = MPS // 4
+        WORD_BITS  = (WORDS - 1).bit_length()
+        SEQ_BITS   = self.SEQUENCE_NUMBER_BITS
+
+        def dist(a, b):
+            return (a - b)[:SEQ_BITS]
+
+        def slot(seq):
+            return seq[:SLOT_BITS]
+
+        #
+        # State.
+        #
+        expected_seq = Signal(SEQ_BITS)  # Next packet expected from the host.
+        read_seq     = Signal(SEQ_BITS)  # Oldest packet not delivered: [read_seq, expected_seq) full.
+        lengths      = Array(Signal(range(MPS + 1), name=f"length{i}") for i in range(SLOTS))
+
+        occupied     = Signal(range(SLOTS + 1))
+        free         = Signal(range(SLOTS + 1))
+        m.d.comb += [occupied.eq(dist(expected_seq, read_seq)), free.eq(SLOTS - occupied)]
+
+        def nump(count):
+            """ NumP for `count` receivable packets: at most max_burst. """
+            return Mux(count > self._max_burst, self._max_burst, count)
+
+        m.submodules.buffer = buffer = Memory(shape=32, depth=SLOTS * WORDS, init=[])
+        write_port = buffer.write_port(domain="ss")
+        read_port  = buffer.read_port(domain="ss")
+
+        #
+        # Receive path. The data packet receiver strobes `rx_new_header` with the first payload word
+        # (or, for a zero-length packet, with its completion): the packet is classified then, from
+        # the header, and the decision kept for the rest of the packet.
+        #
+        DISCARD, ACCEPT, REFUSE = range(3)
+        header_for_us = ((header.endpoint_number == self._endpoint_number) &
+                         (header.direction == USBDirection.OUT) & ~header.setup)
+        header_kind   = Signal(2)
+        with m.If((header.data_sequence != expected_seq) | (header.data_length > MPS)):
+            m.d.comb += header_kind.eq(DISCARD)   # Invalid DPH: discard, no response.
+        with m.Elif(occupied < SLOTS):
+            m.d.comb += header_kind.eq(ACCEPT)
+        with m.Else():
+            m.d.comb += header_kind.eq(REFUSE)    # No buffer: discard, NRDY.
+
+        new_packet  = interface.rx_new_header
+        for_us_held = Signal()
+        kind_held   = Signal(2)
+        bytes_held  = Signal(range(MPS + 1))
+        words_held  = Signal(range(WORDS + 1))
+        rx_for_us   = Mux(new_packet, header_for_us, for_us_held)
+        rx_kind     = Mux(new_packet, header_kind,   kind_held)
+        rx_bytes    = Mux(new_packet, 0,             bytes_held)
+        rx_words    = Mux(new_packet, 0,             words_held)
+
+        in_bytes = Signal(3)
+        with m.Switch(rx.valid):
+            for pattern, count in ((0b0001, 1), (0b0011, 2), (0b0111, 3), (0b1111, 4)):
+                with m.Case(pattern):
+                    m.d.comb += in_bytes.eq(count)
+        writing = rx_for_us & (rx_kind == ACCEPT) & rx.valid.any() & (rx_words < WORDS)
+        m.d.comb += [
+            write_port.en    .eq(writing),
+            write_port.addr  .eq(Cat(rx_words[:WORD_BITS], slot(expected_seq))),
+            write_port.data  .eq(rx.data),
+        ]
+
+        packet_done = interface.rx_complete & rx_for_us
+        packet_bad  = interface.rx_invalid  & rx_for_us
+        accepted    = packet_done & (rx_kind == ACCEPT)
+        errored     = packet_bad  & (rx_kind == ACCEPT)
+        refused     = (packet_done | packet_bad) & (rx_kind == REFUSE)
+
+        m.d.ss += [
+            for_us_held  .eq(rx_for_us & ~packet_done & ~packet_bad & ~interface.ep_reset),
+            kind_held    .eq(rx_kind),
+            bytes_held   .eq(rx_bytes + Mux(writing, in_bytes, 0)),
+            words_held   .eq(rx_words + writing),
+        ]
+
+        #
+        # Responses: one handshake at a time, its parameters fixed for the whole request (so the
+        # NumP sent is the NumP acted on).
+        #
+        ack_seq         = Signal(SEQ_BITS)  # Next sequence number of the last ACK sent: ACKs are
+                                            # due for [ack_seq, expected_seq).
+        retry_pending   = Signal()
+        nrdy_pending    = Signal()
+        flow_controlled = Signal()          # NRDY or NumP = 0 sent: ERDY due once there's room.
+        consumed        = Signal()          # From the delivery path: read_seq advances.
+
+        REQ_ACK, REQ_NRDY, REQ_ERDY = range(3)
+        request_kind  = Signal(2)
+        request_next  = Signal(SEQ_BITS)
+        request_retry = Signal()
+        request_nump  = Signal(5)
+
+        # Receivable from the next ACK's sequence number on: free slots + packets already received.
+        receivable = Signal(range(SLOTS + 33))
+        m.d.comb += receivable.eq(free + dist(expected_seq, ack_seq + 1))
+
+        m.d.comb += [
+            handshakes_out.endpoint_number    .eq(self._endpoint_number),
+            handshakes_out.direction          .eq(USBDirection.OUT),
+            handshakes_out.next_sequence      .eq(request_next),
+            handshakes_out.retry_required     .eq(request_retry),
+            handshakes_out.number_of_packets  .eq(request_nump),
+        ]
+
+        with m.FSM(domain="ss", name="handshake"):
+            with m.State("IDLE"):
+                with m.If(interface.ep_reset):
+                    pass
+                with m.Elif(ack_seq != expected_seq):
+                    m.d.ss += [
+                        request_kind.eq(REQ_ACK), request_next.eq(ack_seq + 1),
+                        request_retry.eq(0), request_nump.eq(nump(receivable)),
+                    ]
+                    m.next = "REQUEST"
+                with m.Elif(retry_pending):
+                    m.d.ss += [
+                        request_kind.eq(REQ_ACK), request_next.eq(expected_seq),
+                        request_retry.eq(1), request_nump.eq(nump(free)),
+                        retry_pending.eq(0),
+                    ]
+                    m.next = "REQUEST"
+                with m.Elif(nrdy_pending):
+                    m.d.ss += [request_kind.eq(REQ_NRDY), nrdy_pending.eq(0)]
+                    m.next = "REQUEST"
+                with m.Elif(flow_controlled & (free != 0)):
+                    m.d.ss += [request_kind.eq(REQ_ERDY), request_nump.eq(nump(free))]
+                    m.next = "REQUEST"
+
+            with m.State("REQUEST"):
+                m.d.comb += [
+                    handshakes_out.send_ack   .eq(request_kind == REQ_ACK),
+                    handshakes_out.send_nrdy  .eq(request_kind == REQ_NRDY),
+                    handshakes_out.send_erdy  .eq(request_kind == REQ_ERDY),
+                ]
+                with m.If(handshakes_out.done):
+                    with m.If(request_kind == REQ_ACK):
+                        with m.If(~request_retry):
+                            m.d.ss += ack_seq.eq(ack_seq + 1)
+                        with m.If(request_nump == 0):
+                            m.d.ss += flow_controlled.eq(1)
+                    with m.If(request_kind == REQ_NRDY):
+                        m.d.ss += flow_controlled.eq(1)
+                    with m.If(request_kind == REQ_ERDY):
+                        m.d.ss += flow_controlled.eq(0)
+                    m.next = "IDLE"
+                with m.If(interface.ep_reset):
+                    m.next = "IDLE"
+
+        # Packet outcomes (after the handshake FSM: these win over its updates in the same cycle).
+        with m.If(interface.ep_reset):
+            m.d.ss += [
+                expected_seq.eq(0), ack_seq.eq(0),
+                retry_pending.eq(0), nrdy_pending.eq(0), flow_controlled.eq(0),
+            ]
+        with m.Else():
+            with m.If(accepted):
+                m.d.ss += [
+                    lengths[slot(expected_seq)]  .eq(rx_bytes),
+                    expected_seq                 .eq(expected_seq + 1),
+                    # The host is sending again, and we took it: re-evaluated, not flow controlled.
+                    flow_controlled              .eq(0),
+                ]
+            with m.If(errored):
+                m.d.ss += retry_pending.eq(1)
+            with m.If(refused):
+                m.d.ss += nrdy_pending.eq(1)
+
+        #
+        # Delivery path.
+        #
+        cur_len   = Signal(range(MPS + 1))
+        cur_words = Signal(range(WORDS + 1))
+        word_idx  = Signal(range(WORDS + 1))
+        m.d.comb += cur_words.eq((cur_len + 3) >> 2)
+
+        with m.If(interface.ep_reset):
+            m.d.ss += read_seq.eq(0)
+        with m.Elif(consumed):
+            m.d.ss += read_seq.eq(read_seq + 1)
+
+        with m.FSM(domain="ss"):
+            with m.State("IDLE"):
+                m.d.comb += read_port.addr.eq(Cat(C(0, WORD_BITS), slot(read_seq)))
+                with m.If((occupied != 0) & ~interface.ep_reset):
+                    m.d.ss += [cur_len.eq(lengths[slot(read_seq)]), word_idx.eq(0)]
+                    with m.If(lengths[slot(read_seq)] == 0):
+                        m.d.comb += [self.zlp_received.eq(1), consumed.eq(1)]
+                    with m.Else():
+                        m.next = "DELIVER"
+
+            with m.State("DELIVER"):
+                advance = ~out_stream.valid.any() | out_stream.ready
+                m.d.comb += read_port.addr.eq(Cat(word_idx[:WORD_BITS], slot(read_seq)))
+                with m.If(advance):
+                    with m.If(word_idx != cur_words):
+                        last_word = (word_idx + 1 == cur_words)
+                        m.d.comb += read_port.addr.eq(Cat((word_idx + 1)[:WORD_BITS], slot(read_seq)))
+                        m.d.ss += [
+                            word_idx            .eq(word_idx + 1),
+                            out_stream.payload  .eq(read_port.data),
+                            out_stream.first    .eq(word_idx == 0),
+                            # A short packet ends the transfer.
+                            out_stream.last     .eq(last_word & (cur_len != MPS)),
+                            out_stream.valid    .eq(0b1111),
+                        ]
+                        with m.If(last_word):
+                            with m.Switch(cur_len[0:2]):
+                                with m.Case(1):
+                                    m.d.ss += out_stream.valid.eq(0b0001)
+                                with m.Case(2):
+                                    m.d.ss += out_stream.valid.eq(0b0011)
+                                with m.Case(3):
+                                    m.d.ss += out_stream.valid.eq(0b0111)
+                    with m.Else():
+                        m.d.ss += out_stream.valid.eq(0)
+                        m.d.comb += consumed.eq(1)
+                        m.next = "IDLE"
+
+        return m

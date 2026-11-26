@@ -112,6 +112,7 @@ class USB3ProtocolLayer(Elaboratable):
             endpoint_interface.rx_header    .eq(link.data_header_from_host),
             endpoint_interface.rx_complete  .eq(link.data_source_complete),
             endpoint_interface.rx_invalid   .eq(link.data_source_invalid),
+            endpoint_interface.rx_new_header.eq(link.data_source_new_header),
 
             # Tx interface.
             link.data_sink                  .stream_eq(endpoint_interface.tx),

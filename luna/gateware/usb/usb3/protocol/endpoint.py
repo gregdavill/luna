@@ -71,6 +71,7 @@ class SuperSpeedEndpointInterface:
         self.rx_header             = DataHeaderPacket()
         self.rx_complete           = Signal()
         self.rx_invalid            = Signal()
+        self.rx_new_header         = Signal()
 
         # Data packet transmission.
         self.tx                    = SuperSpeedStreamInterface()
@@ -184,6 +185,7 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
                 interface.rx_header              .eq(shared.rx_header),
                 interface.rx_complete            .eq(shared.rx_complete),
                 interface.rx_invalid             .eq(shared.rx_invalid),
+                interface.rx_new_header          .eq(shared.rx_new_header),
 
                 # Handshake exchange.
                 shared.handshakes_in             .connect(interface.handshakes_in),

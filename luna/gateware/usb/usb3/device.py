@@ -149,6 +149,7 @@ class USBSuperSpeedDevice(Elaboratable):
             endpoint_collection.rx_header                   .eq(protocol.endpoint_interface.rx_header),
             endpoint_collection.rx_complete                 .eq(protocol.endpoint_interface.rx_complete),
             endpoint_collection.rx_invalid                  .eq(protocol.endpoint_interface.rx_invalid),
+            endpoint_collection.rx_new_header               .eq(protocol.endpoint_interface.rx_new_header),
 
             # Transmit interface.
             protocol.endpoint_interface.tx                  .stream_eq(endpoint_collection.tx),

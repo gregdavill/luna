@@ -59,6 +59,7 @@ class USB3LinkLayer(Elaboratable):
         self.data_header_from_host     = DataHeaderPacket()
         self.data_source_complete      = Signal()
         self.data_source_invalid       = Signal()
+        self.data_source_new_header    = Signal()  # Strobe: data_header_from_host updated.
 
         self.data_sink                 = SuperSpeedStreamInterface()
         self.data_sink_send_zlp        = Signal()
@@ -285,6 +286,7 @@ class USB3LinkLayer(Elaboratable):
             self.data_header_from_host  .eq(data_rx.header),
             self.data_source_complete   .eq(data_rx.packet_good),
             self.data_source_invalid    .eq(data_rx.packet_bad),
+            self.data_source_new_header .eq(data_rx.new_header),
         ]
 
         # Transmitter.
