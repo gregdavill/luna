@@ -131,6 +131,9 @@ class DataPacketReceiver(Elaboratable):
         m.submodules.crc32 = crc32 = DataPacketPayloadCRC()
         m.d.comb += crc32.data_input.eq(sink.data),
 
+        # `new_header` is a strobe.
+        m.d.ss += self.new_header.eq(0)
+
         #
         # Receiver Sequencing
         #
@@ -211,8 +214,15 @@ class DataPacketReceiver(Elaboratable):
                         source.first          .eq(1)
                     ]
 
+                    # A zero-length DPP is just its CRC-32 [USB3.2r1: 7.2.1.2.2], in the next word;
+                    # check it as word-aligned.
+                    with m.If(header.dw1[16:] == 0):
+                        m.d.ss += previous_valid.eq(0b1111)
+                        m.next = "CHECK_CRC32"
+
                     # Move to receiving data.
-                    m.next = "RECEIVE_PAYLOAD"
+                    with m.Else():
+                        m.next = "RECEIVE_PAYLOAD"
 
                 # If our data is valid and we're -not- a start of DPP, this isn't for us.
                 # Go back to watching for data.
@@ -306,7 +316,7 @@ class DataPacketReceiver(Elaboratable):
                     m.d.comb += self.packet_bad.eq(1)
 
                 # Finally, wait for our next packet.
-                    m.next = "WAIT_FOR_HPSTART"
+                m.next = "WAIT_FOR_HPSTART"
 
 
         return m
