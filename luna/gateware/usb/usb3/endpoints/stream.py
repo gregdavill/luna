@@ -500,9 +500,19 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
 
         packet_done = interface.rx_complete & rx_for_us
         packet_bad  = interface.rx_invalid  & rx_for_us
-        accepted    = packet_done & (rx_kind == ACCEPT)
-        errored     = packet_bad  & (rx_kind == ACCEPT)
-        refused     = (packet_done | packet_bad) & (rx_kind == REFUSE)
+
+        # Register the packet outcomes, cutting the receiver's combinational CRC check from our slot
+        # state (125MHz timing). The next header comes 6+ cycles later.
+        accepted       = Signal()
+        errored        = Signal()
+        refused        = Signal()
+        accepted_bytes = Signal(range(MPS + 1))
+        m.d.ss += [
+            accepted       .eq(packet_done & (rx_kind == ACCEPT) & ~interface.ep_reset),
+            errored        .eq(packet_bad  & (rx_kind == ACCEPT) & ~interface.ep_reset),
+            refused        .eq((packet_done | packet_bad) & (rx_kind == REFUSE) & ~interface.ep_reset),
+            accepted_bytes .eq(rx_bytes),
+        ]
 
         m.d.ss += [
             for_us_held  .eq(rx_for_us & ~packet_done & ~packet_bad & ~interface.ep_reset),
@@ -593,7 +603,7 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
         with m.Else():
             with m.If(accepted):
                 m.d.ss += [
-                    lengths[slot(expected_seq)]  .eq(rx_bytes),
+                    lengths[slot(expected_seq)]  .eq(accepted_bytes),
                     expected_seq                 .eq(expected_seq + 1),
                     # The host is sending again, and we took it: re-evaluated, not flow controlled.
                     flow_controlled              .eq(0),

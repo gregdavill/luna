@@ -177,6 +177,11 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
         #
         # Pass through signals being routed -to- our pre-mux interfaces.
         #
+        # Register the endpoint reset: `config_changed` is decoded combinationally from a received
+        # TP, and fans out to every endpoint's state (125MHz timing).
+        ep_reset = Signal()
+        m.d.ss += ep_reset.eq(shared.config_changed)
+
         for interface in self._interfaces:
             m.d.comb += [
 
@@ -191,7 +196,7 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
                 shared.handshakes_in             .connect(interface.handshakes_in),
 
                 # State signals.
-                interface.ep_reset               .eq(shared.config_changed),
+                interface.ep_reset               .eq(ep_reset),
                 interface.tx_idle                .eq(shared.tx_idle),
                 interface.active_config          .eq(shared.active_config),
                 interface.active_address         .eq(shared.active_address)
