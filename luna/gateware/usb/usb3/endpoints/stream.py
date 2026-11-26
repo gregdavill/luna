@@ -59,6 +59,23 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
 
     SEQUENCE_NUMBER_BITS = 5
 
+    # Debug event strobes (`debug_events`, this order).
+    DEBUG_EVENTS = [
+        "ack",          # ACK TP for this endpoint (in range).
+        "ack_retry",    # ... with Retry.
+        "ack_stale",    # ACK TP for this endpoint, sequence number out of range (ignored).
+        "nrdy",         # NRDY sent.
+        "erdy",         # ERDY sent.
+        "packet",       # Data packet (or ZLP) started.
+        "ep_reset",     # Endpoint reset.
+    ]
+    # Debug state (`debug_state`, LSB first): (name, width).
+    DEBUG_STATE = [
+        ("ack_seq", 5), ("send_seq", 5), ("fill_seq", 5), ("num_p", 5),
+        ("flow_controlled", 1), ("nrdy_pending", 1),
+        ("last_ack_seq", 5), ("last_ack_nump", 5), ("last_ack_retry", 1),
+    ]
+
     def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1):
         if max_burst not in (1, 2, 4, 8, 16):
             raise ValueError(f"max_burst must be 1, 2, 4, 8 or 16, not {max_burst}")
@@ -74,6 +91,10 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
         #
         self.stream    = SuperSpeedStreamInterface()
         self.interface = SuperSpeedEndpointInterface()
+
+        # Debug (bring-up): event strobes and state.
+        self.debug_events = Signal(len(self.DEBUG_EVENTS))
+        self.debug_state  = Signal(sum(width for _, width in self.DEBUG_STATE))
 
 
     def elaborate(self, platform):
@@ -256,6 +277,33 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
 
         can_start = (interface.tx_idle & (available != 0) & in_window & ~flow_controlled &
             ~nrdy_pending & ~(ack_received & ack_in_range) & ~interface.ep_reset)
+
+        #
+        # Debug.
+        #
+        last_ack_seq   = Signal(SEQ_BITS)
+        last_ack_nump  = Signal(5)
+        last_ack_retry = Signal()
+        with m.If(ack_received):
+            m.d.ss += [last_ack_seq.eq(ack_seq_in), last_ack_nump.eq(ack_nump), last_ack_retry.eq(ack_retry)]
+        events = {
+            "ack":       ack_received & ack_in_range,
+            "ack_retry": ack_received & ack_in_range & ack_retry,
+            "ack_stale": ack_received & ~ack_in_range,
+            "nrdy":      nrdy_done,
+            "erdy":      erdy_done,
+            "packet":    start_packet,
+            "ep_reset":  interface.ep_reset,
+        }
+        state = {
+            "ack_seq": ack_seq, "send_seq": send_seq, "fill_seq": fill_seq, "num_p": num_p,
+            "flow_controlled": flow_controlled, "nrdy_pending": nrdy_pending,
+            "last_ack_seq": last_ack_seq, "last_ack_nump": last_ack_nump, "last_ack_retry": last_ack_retry,
+        }
+        m.d.comb += [
+            self.debug_events.eq(Cat(events[name] for name in self.DEBUG_EVENTS)),
+            self.debug_state.eq(Cat(state[name] for name, _ in self.DEBUG_STATE)),
+        ]
 
         with m.FSM(domain="ss"):
 

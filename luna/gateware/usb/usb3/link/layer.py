@@ -82,6 +82,9 @@ class USB3LinkLayer(Elaboratable):
         self.ltssm_state               = Signal(range(len(LTSSMController.STATES))) # LTSSMController.STATES index.
         # Debug event strobes, one bit per DEBUG_EVENTS entry.
         self.debug_events              = Signal(len(self.DEBUG_EVENTS))
+        # Debug: header packet transmit credits available, and packets not yet acknowledged (LGOOD).
+        self.debug_tx_credits          = Signal(3)
+        self.debug_tx_pending          = Signal(3)
         self.disable_scrambling        = Signal()
         self.enable_compliance         = Signal()
 
@@ -213,6 +216,8 @@ class USB3LinkLayer(Elaboratable):
         # Core transmitter.
         m.submodules.transmitter = transmitter = PacketTransmitter()
         m.d.comb += [
+            self.debug_tx_credits           .eq(transmitter.credits_available),
+            self.debug_tx_pending           .eq(transmitter.packets_to_send),
             transmitter.sink                .tap(physical_layer.source),
             transmitter.enable              .eq(ltssm.link_ready),
             transmitter.usb_reset           .eq(self.in_reset),
