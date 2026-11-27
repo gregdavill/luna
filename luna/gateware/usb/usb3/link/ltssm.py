@@ -60,6 +60,10 @@ class LTSSMController(Elaboratable):
     Compliance mode [7.5.4.3.2, 7.5.5] only emits the compliance patterns when built with
     LUNA_COMPLIANCE set; otherwise it restarts link training, so a flaky link doesn't stay in
     Compliance. With ``ss_disabled_fallback``, a Polling.LFPS timeout leads to eSS.Disabled instead.
+
+    Loopback [7.5.11], as a loopback slave: `act_as_loopback` (the physical layer retransmits the
+    received symbols, in the 8b domain); the master's LFPS starts the exit handshake
+    (Loopback.Exit), then Rx.Detect. The optional BERT commands aren't supported.
     """
 
     # LTSSM states, in order; ``state`` is the index of the current one (debug).
@@ -73,12 +77,17 @@ class LTSSMController(Elaboratable):
         "Compliance", "Loopback",
         "SS.Inactive.Quiet", "SS.Inactive.Disconnect.Detect", "SS.Disabled.Default", "SS.Disabled.Error",
         "U3", "U3.Wakeup",
+        "Loopback.Exit",
     ]
 
     # U3 [USB3.2r1: 7.5.9, 6.9.2]: LFPS received for this long starts the wakeup handshake; our
     # response is a single LFPS burst of this length (80us minimum, Table 6-31), then Recovery.
     U3_WAKE_DETECT_TIME   = 300e-9
     U3_WAKE_RESPONSE_TIME = 100e-6
+
+    # Loopback exit [USB3.2r1: 7.5.11, 6.9.2]: our response to the master's LFPS, at least 80us
+    # [Table 6-31].
+    LOOPBACK_EXIT_RESPONSE_TIME = 100e-6
 
     def __init__(self, ss_clock_frequency=125e6, *, loosen_requirements=True, ss_disabled_fallback=False):
         self._clock_frequency = ss_clock_frequency
@@ -804,7 +813,27 @@ class LTSSMController(Elaboratable):
                 handle_warm_resets()
                 m.d.comb += self.act_as_loopback.eq(1)
 
-                # FIXME: detect Loopback Exit LFPS, and exit this state.
+                # Stay in Loopback.Active until the master's LFPS starts the exit handshake
+                # [7.5.11.3.2]; any LFPS counts, even a Warm Reset [6.9.2].
+                exit_cycles = int(math.ceil(self.U3_WAKE_DETECT_TIME * self._clock_frequency))
+                exit_time   = Signal(range(exit_cycles + 1))
+                with m.If(~self.lfps_signaling_present):
+                    m.d.ss += exit_time.eq(0)
+                with m.Elif(exit_time != exit_cycles):
+                    m.d.ss += exit_time.eq(exit_time + 1)
+                with m.Else():
+                    m.d.ss += exit_time.eq(0)
+                    transition_to_state("Loopback.Exit")
+
+            # Loopback.Exit -- the exit handshake: our LFPS response, then Rx.Detect [7.5.11.4.2].
+            # Its 2ms timeout to eSS.Inactive doesn't apply, as our response always completes.
+            with m.State("Loopback.Exit"):
+                handle_warm_resets()
+                m.d.comb += [
+                    self.send_lfps_wake      .eq(1),
+                    self.tx_electrical_idle  .eq(1),
+                ]
+                transition_on_timeout(self.LOOPBACK_EXIT_RESPONSE_TIME, to="Rx.Detect.Reset")
 
 
             # SS.Inactive.Quiet -- an non-recoverable error has occurred somewhere with the link.

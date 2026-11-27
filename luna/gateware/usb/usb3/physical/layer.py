@@ -72,6 +72,7 @@ class USB3PhysicalLayer(Elaboratable):
         # LFPS control / detection.
         self.send_lfps_polling          = Signal()
         self.send_lfps_wake             = Signal()  # Continuous LFPS (U3 wakeup handshake).
+        self.loopback                   = Signal()  # Act as a loopback slave (LTSSM Loopback).
         self.lfps_signaling_present     = Signal()  # LFPS being received (raw).
         self.lfps_cycles_sent           = Signal(16)
 
@@ -161,13 +162,21 @@ class USB3PhysicalLayer(Elaboratable):
         can_send_skp       = Signal()
         # The scrambling enable is registered too, for both directions; it only changes in training.
         enable_scrambling  = Signal()
+
+        # As a loopback slave [USB3.2r1: 7.5.11.3.1], retransmit the received symbols in the 8b
+        # domain, as received: not descrambled, or scrambled again. Cycles without a received word
+        # carry a word of SKPs, for clock offset compensation.
+        loop_valid = Signal()
+        loop_data  = Signal(32)
+        loop_ctrl  = Signal(4)
+        skp_word   = SKP.value_const().replicate(4)
         m.d.ss += [
-            enable_scrambling   .eq(self.enable_scrambling),
-            tx_word.valid       .eq(self.sink.valid),
-            tx_word.data        .eq(self.sink.data),
-            tx_word.ctrl        .eq(self.sink.ctrl),
+            enable_scrambling   .eq(self.enable_scrambling & ~self.loopback),
+            tx_word.valid       .eq(self.sink.valid | self.loopback),
+            tx_word.data        .eq(Mux(self.loopback, Mux(loop_valid, loop_data, skp_word), self.sink.data)),
+            tx_word.ctrl        .eq(Mux(self.loopback, Mux(loop_valid, loop_ctrl, 0b1111), self.sink.ctrl)),
             tx_electrical_idle  .eq(self.tx_electrical_idle),
-            can_send_skp        .eq(self.can_send_skp),
+            can_send_skp        .eq(self.can_send_skp & ~self.loopback),
         ]
         m.d.comb += self.sink.ready.eq(tx_word.ready)
 
@@ -230,6 +239,13 @@ class USB3PhysicalLayer(Elaboratable):
                 self.ctc_bytes_in_buffer  .eq(rx_ctc.bytes_in_buffer),
             ]
             rx_stream = rx_ctc.source
+
+        # Loopback retransmits these symbols, after SKP removal and before alignment.
+        m.d.comb += [
+            loop_valid  .eq(rx_stream.valid),
+            loop_data   .eq(rx_stream.data),
+            loop_ctrl   .eq(rx_stream.ctrl),
+        ]
 
         # Word align the data, so it's easily handleable internally.
         m.submodules.aligner = aligner = RxWordAligner()

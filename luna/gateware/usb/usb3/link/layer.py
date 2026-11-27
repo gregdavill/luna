@@ -182,6 +182,7 @@ class USB3LinkLayer(Elaboratable):
             # LFPS control.
             ltssm.lfps_polling_detected          .eq(physical_layer.lfps_polling_detected),
             physical_layer.send_lfps_polling     .eq(ltssm.send_lfps_polling | compliance_emitter.send_lfps_polling),
+            physical_layer.loopback              .eq(ltssm.act_as_loopback),
             ltssm.lfps_cycles_sent               .eq(physical_layer.lfps_cycles_sent),
             ltssm.lfps_signaling_present         .eq(physical_layer.lfps_signaling_present),
             physical_layer.send_lfps_wake        .eq(ltssm.send_lfps_wake),
