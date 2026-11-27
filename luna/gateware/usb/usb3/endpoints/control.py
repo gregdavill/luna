@@ -105,6 +105,11 @@ class USB3ControlEndpoint(Elaboratable):
             setup_decoder.sink       .tap(interface.rx),
             setup_decoder.header_in  .eq(interface.rx_header),
 
+        ]
+
+        # Register the packet's verdict, the data receiver's combinational CRC check, before it
+        # enables the setup packet's registers (125MHz timing). The decoder waits for it.
+        m.d.ss += [
             setup_decoder.rx_good    .eq(interface.rx_complete),
             setup_decoder.rx_bad     .eq(interface.rx_invalid),
         ]

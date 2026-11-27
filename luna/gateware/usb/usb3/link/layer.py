@@ -301,7 +301,8 @@ class USB3LinkLayer(Elaboratable):
         #
         # Link Recovery Control
         #
-        m.d.comb += ltssm.trigger_link_recovery.eq(
+        # Registered, as timer expiries and link errors feed the LTSSM's transitions (125MHz timing).
+        m.d.ss += ltssm.trigger_link_recovery.eq(
             timers.transition_to_recovery |
             header_rx.recovery_required   |
             transmitter.recovery_required
@@ -328,9 +329,12 @@ class USB3LinkLayer(Elaboratable):
             # Data interface to Protocol layer.
             self.data_source            .stream_eq(data_rx.source),
             self.data_header_from_host  .eq(data_rx.header),
+            self.data_source_new_header .eq(data_rx.new_header),
+        ]
+        # Register the packet's verdict, the receiver's combinational CRC check (125MHz timing).
+        m.d.ss += [
             self.data_source_complete   .eq(data_rx.packet_good),
             self.data_source_invalid    .eq(data_rx.packet_bad),
-            self.data_source_new_header .eq(data_rx.new_header),
         ]
 
         # Transmitter.
@@ -360,18 +364,27 @@ class USB3LinkLayer(Elaboratable):
         #
         m.submodules.stream_arbiter = arbiter = SuperSpeedStreamArbiter()
 
-        # Add each of our streams to our arbiter, from highest to lowest priority.
-        arbiter.add_stream(compliance_emitter.source)
-        arbiter.add_stream(training_set_source)
+        # Add each of our streams to our arbiter, from highest to lowest priority. The compliance
+        # pattern and training sets are never sent while paused; opting them out of `pause` keeps
+        # the LTSSM off the SKP scheduling logic (125MHz timing).
+        arbiter.add_stream(compliance_emitter.source, pausable=False)
+        arbiter.add_stream(training_set_source, pausable=False)
         arbiter.add_stream(header_rx.source)
         # Send pending link commands before the next packet. The header receiver drops `valid`
-        # between commands, and a packet starting in that gap delays the rest by up to ~2us.
-        arbiter.add_stream(transmitter.source, hold=header_rx.link_commands_pending)
+        # between commands, and a packet starting in that gap delays the rest by up to ~2us. The
+        # hold is registered (125MHz timing): a packet starting in the cycle commands fall due
+        # goes first, delaying them by one packet at most.
+        transmitter_hold = Signal()
+        m.d.ss += transmitter_hold.eq(header_rx.link_commands_pending)
+        arbiter.add_stream(transmitter.source, hold=transmitter_hold)
 
         # SKP ordered sets are due after each packet [USB3.2r1: 6.4.3.1], but only go out in logical
         # idle; while they're due, don't start another packet or link command. Once U3 entry has
-        # begun, send nothing more.
-        m.d.comb += arbiter.pause.eq((link_ready & physical_layer.skp_pending) | u3_entry)
+        # begun, send nothing more. The SKP pause is registered (125MHz timing): a burst starting in
+        # the cycle SKPs fall due goes first.
+        skp_pause = Signal()
+        m.d.ss   += skp_pause.eq(link_ready & physical_layer.skp_pending)
+        m.d.comb += arbiter.pause.eq(skp_pause | u3_entry)
 
         # If we're idle, send logical idle.
         with m.If(arbiter.idle):
@@ -389,6 +402,11 @@ class USB3LinkLayer(Elaboratable):
         # Otherwise, output our stream data.
         with m.Else():
             m.d.comb += physical_layer.sink.stream_eq(arbiter.source)
+
+        # The arbiter's ready is the physical layer's, idle or not; our sources only look at `ready`
+        # while `valid`. Gating it with `idle` put every stream's valid on every other stream's
+        # ready (125MHz timing).
+        m.d.comb += arbiter.source.ready.eq(physical_layer.sink.ready)
 
 
 

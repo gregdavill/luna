@@ -214,7 +214,25 @@ class TransactionPacketGenerator(Elaboratable):
         m = Module()
 
         header_source = self.header_source
-        interface     = self.interface
+        endpoint_side = self.interface
+
+        # Register the endpoints' requests, which come through the endpoint mux (125MHz timing). A
+        # request held until `done` is masked in the cycle after it, so it isn't sent twice.
+        interface = HandshakeGeneratorInterface()
+        request_fields = ('endpoint_number', 'retry_required', 'next_sequence',
+            'number_of_packets', 'direction')
+        request_sends  = ('send_ack', 'send_stall', 'send_nrdy', 'send_erdy')
+        m.d.ss += [getattr(interface, f).eq(getattr(endpoint_side, f)) for f in request_fields]
+        m.d.ss += [getattr(interface, f).eq(getattr(endpoint_side, f) & ~endpoint_side.done)
+            for f in request_sends]
+        m.d.comb += [
+            endpoint_side.ready  .eq(interface.ready),
+            endpoint_side.done   .eq(interface.done),
+        ]
+        # Delay the device address with the requests, so SET_ADDRESS's status stage ACK still comes
+        # from the old address.
+        request_address = Signal.like(self.address)
+        m.d.ss += request_address.eq(self.address)
 
         # Latched versions of each of our arguments.
         endpoint_number = Signal.like(interface.endpoint_number)
@@ -263,7 +281,7 @@ class TransactionPacketGenerator(Elaboratable):
                     next_sequence    .eq(interface.next_sequence),
                     erdy_packets     .eq(interface.number_of_packets),
                     tp_direction     .eq(interface.direction),
-                    device_address   .eq(self.address)
+                    device_address   .eq(request_address)
                 ]
 
                 with m.If(interface.send_ack):

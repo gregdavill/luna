@@ -96,8 +96,9 @@ class StreamArbiter(Elaboratable):
         self._domain = domain
 
         # Collection that stores each of the interfaces added to this bus (and their holds).
-        self._sinks = []
-        self._holds = []
+        self._sinks     = []
+        self._holds     = []
+        self._pausables = []
 
         #
         # I/O port
@@ -107,7 +108,7 @@ class StreamArbiter(Elaboratable):
         self.pause  = Signal()
 
 
-    def add_stream(self, stream, *, hold=None):
+    def add_stream(self, stream, *, hold=None, pausable=True):
         """ Adds a stream to our arbiter.
 
         Parameters
@@ -117,9 +118,13 @@ class StreamArbiter(Elaboratable):
         hold: Value, optional
             While asserted, this stream doesn't start a new burst, as ``pause`` but for this stream
             only; e.g. to let another stream that's between bursts go first.
+        pausable: bool
+            Whether ``pause`` applies to this stream. A stream that's never valid while paused can
+            opt out, keeping its ready independent of ``pause``.
         """
         self._sinks.append(stream)
         self._holds.append(hold)
+        self._pausables.append(pausable)
 
 
     def elaborate(self, platform):
@@ -135,9 +140,10 @@ class StreamArbiter(Elaboratable):
         in_burst = Signal()
         m.d.sync += in_burst.eq(active_stream.valid.any())
         blocked = []
-        for index, hold in enumerate(self._holds):
+        for index, (hold, pausable) in enumerate(zip(self._holds, self._pausables)):
             stream_blocked = Signal(name=f"blocked_{index}")
-            m.d.comb += stream_blocked.eq((self.pause | (hold if hold is not None else 0)) & ~in_burst)
+            m.d.comb += stream_blocked.eq(((self.pause if pausable else 0) |
+                (hold if hold is not None else 0)) & ~in_burst)
             blocked.append(stream_blocked)
 
         #

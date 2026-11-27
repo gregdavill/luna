@@ -71,5 +71,14 @@ class TransactionPacketGeneratorNumPTest(unittest.TestCase):
         self.assertEqual(numP(self.send("send_erdy", 8)), 8)
 
 
+    def test_address_at_request(self):
+        # SET_ADDRESS: the status stage's ACK is requested in the cycle the new address is applied;
+        # it's sent from the old address (else the host ignores it).
+        dw0, dw1 = self.send("send_ack", 1, address=0, new_address=0x23, header=True)
+        self.assertEqual(dw0 >> 25, 0)
+        dw0, dw1 = self.send("send_ack", 1, address=0x23, header=True)
+        self.assertEqual(dw0 >> 25, 0x23)
+
+
 if __name__ == "__main__":
     unittest.main()

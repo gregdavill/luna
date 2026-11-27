@@ -74,9 +74,11 @@ class RawPacketTransmitter(Elaboratable):
         # CRC Generators
         #
 
-        # CRC-16, for header packets
+        # CRC-16, for header packets: fed from the header words only, not `source.data`, which is
+        # every state's output mux (125MHz timing).
         m.submodules.crc16 = crc16 = HeaderPacketCRC()
-        m.d.comb += crc16.data_input.eq(source.data)
+        crc16_word = Signal(32)
+        m.d.comb += crc16.data_input.eq(crc16_word)
 
         # CRC-32, for payload packets
         m.submodules.crc32 = crc32 = DataPacketPayloadCRC()
@@ -85,10 +87,8 @@ class RawPacketTransmitter(Elaboratable):
 
             # Advance our CRC32 whenever we accept data from our sink,
             # according to how many bytes are currently valid.
-            crc32.advance_word  .eq((data_sink.valid == 0b1111) & data_sink.ready),
-            crc32.advance_3B    .eq((data_sink.valid == 0b0111) & data_sink.ready),
-            crc32.advance_2B    .eq((data_sink.valid == 0b0011) & data_sink.ready),
-            crc32.advance_1B    .eq((data_sink.valid == 0b0001) & data_sink.ready),
+            crc32.valid         .eq(data_sink.valid),
+            crc32.advance       .eq(data_sink.valid.any() & data_sink.ready),
         ]
 
 
@@ -149,6 +149,7 @@ class RawPacketTransmitter(Elaboratable):
                         source.valid  .eq(1),
                         source.data   .eq(data_words[n]),
                         source.ctrl   .eq(0),
+                        crc16_word    .eq(data_words[n]),
                     ]
 
                     # ... and keep driving it until it's accepted.

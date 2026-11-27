@@ -166,20 +166,21 @@ class ConstantStreamGenerator(Elaboratable):
         # Register that stores our current position in the stream.
         position_in_stream = Signal(range(0, data_length))
 
-        # If we have a maximum length we're enforcing, create a counter for it.
+        # If we have a maximum length we're enforcing, count down the bytes it still allows; that's
+        # a register compared with a constant, rather than a running sum compared with max_length.
         if self._max_length_width:
-            bytes_sent     = Signal(self._max_length_width)
-            bytes_per_word = (self._data_width + 7) // 8
+            bytes_remaining    = Signal(self._max_length_width)
+            bytes_per_word     = (self._data_width + 7) // 8
+            max_length_reached = (bytes_remaining <= bytes_per_word)
         else:
-            bytes_sent     = 0
-            bytes_per_word = 0
+            max_length_reached = Const(0)
 
 
         # Track when we're on the first and last packet.
         on_first_packet = position_in_stream == self.start_position
         on_last_packet  = \
             (position_in_stream          == (data_length - 1)) | \
-            (bytes_sent + bytes_per_word >= max_length)
+            max_length_reached
 
 
         #
@@ -220,10 +221,9 @@ class ConstantStreamGenerator(Elaboratable):
             with m.State('IDLE'):
 
                 # Keep ourselves at the beginning of the stream, but don't yet count.
-                m.d.sync += [
-                    position_in_stream  .eq(start_position),
-                    bytes_sent          .eq(0)
-                ]
+                m.d.sync += position_in_stream.eq(start_position)
+                if self._max_length_width:
+                    m.d.sync += bytes_remaining.eq(self.max_length)
                 m.d.comb += [
                     rom_read_port.addr  .eq(start_position),
                 ]
@@ -276,7 +276,7 @@ class ConstantStreamGenerator(Elaboratable):
                             # Figure out if we're ending due to the length of data we have, or due to a
                             # maximum-to-send restriction...
                             ending_due_to_data_length = (position_in_stream == (data_length - 1))
-                            ending_due_to_max_length  = (bytes_sent + bytes_per_word >= max_length)
+                            ending_due_to_max_length  = max_length_reached
 
                             # ... and figure out the valid bits based us running out of data...
                             valid_due_to_data_length  = Const(1).replicate(valid_bits_last_word)
@@ -286,7 +286,7 @@ class ConstantStreamGenerator(Elaboratable):
                             # we'll figure this out enumeratively.
                             bytes_left_over         = Signal(range(bytes_per_word + 1))
                             valid_due_to_max_length = Signal.like(self.stream.valid)
-                            m.d.comb += bytes_left_over.eq(max_length - bytes_sent)
+                            m.d.comb += bytes_left_over.eq(bytes_remaining)
 
                             # Generate a case for every possibly number of bytes left over...
                             with m.Switch(bytes_left_over):
@@ -328,7 +328,7 @@ class ConstantStreamGenerator(Elaboratable):
                         m.d.comb += rom_read_port.addr.eq(position_in_stream + 1)
 
                         if self._max_length_width:
-                            m.d.sync += bytes_sent.eq(bytes_sent + bytes_per_word)
+                            m.d.sync += bytes_remaining.eq(bytes_remaining - bytes_per_word)
 
                     # Otherwise, we've finished streaming. Return to IDLE.
                     with m.Else():

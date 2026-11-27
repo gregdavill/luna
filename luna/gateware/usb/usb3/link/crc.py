@@ -202,6 +202,11 @@ class DataPacketPayloadCRC(Elaboratable):
 
         self.data_input   = Signal(32)
         self.advance_word = Signal()
+        # Alternatively, `advance` with `valid` (0b1111, 0b0111, 0b0011 or 0b0001): `valid` alone
+        # selects the next CRC, and `advance` only enables the register, keeping a transmitter's
+        # ready off the CRC's data path.
+        self.advance      = Signal()
+        self.valid        = Signal(4)
         self.advance_3B   = Signal()
         self.advance_2B   = Signal()
         self.advance_1B   = Signal()
@@ -405,12 +410,28 @@ class DataPacketPayloadCRC(Elaboratable):
             next_crc_1B.eq(self._generate_next_1B_crc(crc, self.data_input[0:8])),
         ]
 
+        # The next CRC for `valid` bytes (for `advance`).
+        next_crc = Signal.like(crc)
+        with m.Switch(self.valid):
+            with m.Case(0b1111):
+                m.d.comb += next_crc.eq(self._generate_next_full_crc(crc, self.data_input))
+            with m.Case(0b0111):
+                m.d.comb += next_crc.eq(next_crc_3B)
+            with m.Case(0b0011):
+                m.d.comb += next_crc.eq(next_crc_2B)
+            with m.Case(0b0001):
+                m.d.comb += next_crc.eq(next_crc_1B)
+            with m.Default():
+                m.d.comb += next_crc.eq(crc)
+
         # If we're clearing our CRC in progress, move our holding register back to
         # our initial value.
         with m.If(self.clear):
             m.d.ss += crc.eq(self._initial_value)
 
         # Otherwise, update the CRC whenever we have new data.
+        with m.Elif(self.advance):
+            m.d.ss   += crc.eq(next_crc)
         with m.Elif(self.advance_word):
             m.d.ss   += crc.eq(self._generate_next_full_crc(crc, self.data_input))
         with m.Elif(self.advance_3B):

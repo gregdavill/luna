@@ -154,11 +154,28 @@ class USB3PhysicalLayer(Elaboratable):
         # Transmit output conditioning.
         #
 
+        # A pipeline register between the link layer and the scrambler (125MHz timing). SKP
+        # insertion and electrical idle act on the same words, and are delayed with them.
+        tx_word            = USBRawSuperSpeedStream()
+        tx_electrical_idle = Signal(init=1)
+        can_send_skp       = Signal()
+        # The scrambling enable is registered too, for both directions; it only changes in training.
+        enable_scrambling  = Signal()
+        m.d.ss += [
+            enable_scrambling   .eq(self.enable_scrambling),
+            tx_word.valid       .eq(self.sink.valid),
+            tx_word.data        .eq(self.sink.data),
+            tx_word.ctrl        .eq(self.sink.ctrl),
+            tx_electrical_idle  .eq(self.tx_electrical_idle),
+            can_send_skp        .eq(self.can_send_skp),
+        ]
+        m.d.comb += self.sink.ready.eq(tx_word.ready)
+
         # Scramble our data before transmitting it, if scrambling is enabled.
         m.submodules.scrambler = scrambler = Scrambler(initial_value=0xffff)
         m.d.comb += [
-            scrambler.enable      .eq(self.enable_scrambling),
-            scrambler.sink        .stream_eq(self.sink, omit={'valid'}),
+            scrambler.enable      .eq(enable_scrambling),
+            scrambler.sink        .stream_eq(tx_word, omit={'valid'}),
             scrambler.sink.valid  .eq(1)
         ]
 
@@ -166,7 +183,7 @@ class USB3PhysicalLayer(Elaboratable):
         m.submodules.tx_ctc = tx_ctc = CTCSkipInserter()
         m.d.comb += [
             tx_ctc.sink           .stream_eq(scrambler.source),
-            tx_ctc.can_send_skip  .eq(self.can_send_skp),
+            tx_ctc.can_send_skip  .eq(can_send_skp),
             self.skp_pending      .eq(tx_ctc.skip_pending),
 
             scrambler.hold        .eq(tx_ctc.sending_skip)
@@ -174,7 +191,7 @@ class USB3PhysicalLayer(Elaboratable):
 
 
         # Convert our Tx stream into PHY connections whenever we're not in electrical idle.
-        with m.If(~self.tx_electrical_idle):
+        with m.If(~tx_electrical_idle):
             m.d.comb += [
                 phy.tx_data          .eq(tx_ctc.source.data),
                 phy.tx_datak         .eq(tx_ctc.source.ctrl),
@@ -227,17 +244,23 @@ class USB3PhysicalLayer(Elaboratable):
         # De-scramble our data before output, if needed.
         m.submodules.descrambler = descrambler = Descrambler()
         m.d.comb += [
-            descrambler.enable  .eq(self.enable_scrambling),
+            descrambler.enable  .eq(enable_scrambling),
             descrambler.sink    .stream_eq(aligner.source),
         ]
 
         # Finally, as a requirement of strict compliance, we'll ensure we can handle packets
         # that arrive even without correct alignment.
         m.submodules.realigner = realigner = RxPacketAligner()
-        m.d.comb += [
-            realigner.sink      .stream_eq(descrambler.source),
-            self.source         .stream_eq(realigner.source),
+        m.d.comb += realigner.sink.stream_eq(descrambler.source)
+
+        # ... through a pipeline register to the link layer (125MHz timing). The receive path has
+        # no backpressure.
+        m.d.ss += [
+            self.source.valid  .eq(realigner.source.valid),
+            self.source.data   .eq(realigner.source.data),
+            self.source.ctrl   .eq(realigner.source.ctrl),
         ]
+        m.d.comb += realigner.source.ready.eq(1)
 
 
         #
@@ -245,15 +268,19 @@ class USB3PhysicalLayer(Elaboratable):
         #
 
         m.submodules.lfps_transciever = lfps = LFPSTransceiver()
-        m.d.comb += [
-            lfps.send_polling           .eq(self.send_lfps_polling),
-            lfps.send_wake              .eq(self.send_lfps_wake),
-            self.lfps_signaling_present .eq(lfps.signaling_present),
-            self.lfps_cycles_sent       .eq(lfps.cycles_sent),
 
+        # LFPS detections to the LTSSM, registered: they feed its transitions (125MHz timing).
+        m.d.ss += [
+            self.lfps_signaling_present .eq(lfps.signaling_present),
             self.lfps_ping_detected     .eq(lfps.ping_detected),
             self.lfps_polling_detected  .eq(lfps.polling_detected),
             self.lfps_reset_detected    .eq(lfps.reset_detected),
+        ]
+        m.d.comb += [
+            lfps.send_polling           .eq(self.send_lfps_polling),
+            lfps.send_wake              .eq(self.send_lfps_wake),
+            self.lfps_cycles_sent       .eq(lfps.cycles_sent),
+
 
             # The RX_ELECIDLE signal being de-asserted indicates we're receiving valid
             # LFPS signaling. [TUSB1310A: Table 3-3]
@@ -267,7 +294,7 @@ class USB3PhysicalLayer(Elaboratable):
             with m.Case(0):
                 m.d.comb += [
                     # In P0, pass through TX_ELECIDLE directly, as it has its intended meaning.
-                    phy.tx_elec_idle              .eq(lfps.drive_electrical_idle | self.tx_electrical_idle),
+                    phy.tx_elec_idle              .eq(lfps.drive_electrical_idle | tx_electrical_idle),
 
                     # In P0, the TX_DETRX_LPBK signal is used to drive an LFPS square wave onto the
                     # transmit line when we're in electrical idle, and places us into loopback

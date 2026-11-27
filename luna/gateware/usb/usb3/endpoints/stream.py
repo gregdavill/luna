@@ -513,33 +513,51 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
         with m.Else():
             m.d.comb += header_kind.eq(REFUSE)    # No buffer: discard, NRDY.
 
-        new_packet  = interface.rx_new_header
+        # Register the receive stream and its classification, taking the classification off the
+        # write and byte count paths (125MHz timing). Its inputs are still sampled at the first word.
+        new_packet    = Signal()
+        rx_complete   = Signal()
+        rx_invalid    = Signal()
+        rx_data       = Signal(32)
+        rx_valid      = Signal(4)
+        packet_for_us = Signal()
+        packet_kind   = Signal(2)
+        m.d.ss += [
+            new_packet     .eq(interface.rx_new_header),
+            rx_complete    .eq(interface.rx_complete),
+            rx_invalid     .eq(interface.rx_invalid),
+            rx_data        .eq(rx.data),
+            rx_valid       .eq(rx.valid),
+            packet_for_us  .eq(header_for_us),
+            packet_kind    .eq(header_kind),
+        ]
         for_us_held = Signal()
         kind_held   = Signal(2)
         bytes_held  = Signal(range(MPS + 1))
         words_held  = Signal(range(WORDS + 1))
-        rx_for_us   = Mux(new_packet, header_for_us, for_us_held)
-        rx_kind     = Mux(new_packet, header_kind,   kind_held)
+        rx_for_us   = Mux(new_packet, packet_for_us, for_us_held)
+        rx_kind     = Mux(new_packet, packet_kind,   kind_held)
         rx_bytes    = Mux(new_packet, 0,             bytes_held)
         rx_words    = Mux(new_packet, 0,             words_held)
 
         in_bytes = Signal(3)
-        with m.Switch(rx.valid):
+        with m.Switch(rx_valid):
             for pattern, count in ((0b0001, 1), (0b0011, 2), (0b0111, 3), (0b1111, 4)):
                 with m.Case(pattern):
                     m.d.comb += in_bytes.eq(count)
-        writing = rx_for_us & (rx_kind == ACCEPT) & rx.valid.any() & (rx_words < WORDS)
+        writing = rx_for_us & (rx_kind == ACCEPT) & rx_valid.any() & (rx_words < WORDS)
         m.d.comb += [
             write_port.en    .eq(writing),
             write_port.addr  .eq(Cat(rx_words[:WORD_BITS], slot(write_pos))),
-            write_port.data  .eq(rx.data),
+            write_port.data  .eq(rx_data),
         ]
 
-        packet_done = interface.rx_complete & rx_for_us
-        packet_bad  = interface.rx_invalid  & rx_for_us
+        packet_done = rx_complete & rx_for_us
+        packet_bad  = rx_invalid  & rx_for_us
 
         # Register the packet outcomes, cutting the receiver's combinational CRC check from our slot
-        # state (125MHz timing). The next header comes 6+ cycles later.
+        # state (125MHz timing). The next header comes 6+ cycles later; these are two cycles after
+        # the packet, with the receive stream's register above.
         accepted       = Signal()
         errored        = Signal()
         refused        = Signal()

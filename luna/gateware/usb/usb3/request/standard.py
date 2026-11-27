@@ -108,15 +108,18 @@ class StandardRequestHandler(Elaboratable):
         # Slightly clearer than the arithmetic version. :)
         valid_bits_for_length = [0b0000, 0b0001, 0b0011, 0b0111, 0b1111]
 
-        # Provide our output stream with our simple word.
+        # Provide our output stream with our simple word, registered: it's only sent at the data
+        # stage, and is otherwise on a path into the link layer (125MHz timing).
         tx_valid = Signal(4)
+        tx_data  = Signal(32, name="simple_tx_data")
+        m.d.ss   += tx_data.eq(data)
         m.d.comb += [
             self.interface.tx.valid   .eq(tx_valid),
 
             self.interface.tx.first   .eq(1),
             self.interface.tx.last    .eq(1),
 
-            self.interface.tx.data    .eq(data),
+            self.interface.tx.data    .eq(tx_data),
             self.interface.tx_length  .eq(length)
         ]
 
@@ -274,9 +277,13 @@ class StandardRequestHandler(Elaboratable):
                             with m.Elif(endpoint_known & configured):
                                 m.d.comb += [status_ok.eq(1), status.eq(halted.bit_select(endpoint_index, 1))]
 
-                    # Only STANDARD_STATUS (PTM status isn't supported).
-                    with m.If(status_ok & (setup.value[0:8] == 0)):
-                        self.handle_simple_data_request(m, status, length=2)
+                    # Only STANDARD_STATUS (PTM status isn't supported). Registered: it's decided
+                    # long before the data stage (125MHz timing).
+                    status_ok_r = Signal()
+                    status_r    = Signal(16)
+                    m.d.ss += [status_ok_r.eq(status_ok & (setup.value[0:8] == 0)), status_r.eq(status)]
+                    with m.If(status_ok_r):
+                        self.handle_simple_data_request(m, status_r, length=2)
                     with m.Else():
                         self.handle_request_error(m)
 
@@ -301,8 +308,12 @@ class StandardRequestHandler(Elaboratable):
                                     with m.Else():
                                         m.d.comb += feature_ok.eq(configured & endpoint_known)
 
+                        # (Registered, as GET_STATUS's.)
+                        feature_ok_r = Signal(name=f"{state.lower()}_ok_r")
+                        m.d.ss += feature_ok_r.eq(feature_ok)
+
                         with m.If(interface.status_requested):
-                            with m.If(feature_ok):
+                            with m.If(feature_ok_r):
                                 m.d.comb += handshake_generator.send_ack.eq(1)
                                 with m.Switch(setup.recipient):
                                     with m.Case(USBRequestRecipient.DEVICE):
@@ -367,8 +378,11 @@ class StandardRequestHandler(Elaboratable):
 
                 # GET_INTERFACE -- the alternate setting of an interface [9.4.4].
                 with m.State('GET_INTERFACE'):
-                    with m.If(configured & interface_known):
-                        self.handle_simple_data_request(m, current_alternate)
+                    interface_ok_r = Signal()
+                    alternate_r    = Signal(8)
+                    m.d.ss += [interface_ok_r.eq(configured & interface_known), alternate_r.eq(current_alternate)]
+                    with m.If(interface_ok_r):
+                        self.handle_simple_data_request(m, alternate_r)
                     with m.Else():
                         self.handle_request_error(m)
 
@@ -390,13 +404,17 @@ class StandardRequestHandler(Elaboratable):
                                     endpoints.eq(mask),
                                 ]
 
+                    setting_ok_r = Signal()
+                    endpoints_r  = Signal(32)
+                    m.d.ss += [setting_ok_r.eq(setting_ok), endpoints_r.eq(endpoints)]
+
                     with m.If(interface.status_requested):
-                        with m.If(setting_ok):
+                        with m.If(setting_ok_r):
                             m.d.comb += [
                                 handshake_generator.send_ack       .eq(1),
-                                interface.endpoint_sequence_reset  .eq(endpoints),
+                                interface.endpoint_sequence_reset  .eq(endpoints_r),
                             ]
-                            m.d.ss += halted.eq(halted & ~endpoints)
+                            m.d.ss += halted.eq(halted & ~endpoints_r)
                             with m.Switch(interface_number):
                                 for number, signal in alternate.items():
                                     with m.Case(number):
