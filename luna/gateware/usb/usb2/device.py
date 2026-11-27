@@ -12,7 +12,7 @@ import logging
 
 from luna                      import configure_default_logging
 
-from amaranth                  import Signal, Module, Elaboratable, Const
+from amaranth                  import Signal, Module, Elaboratable, Const, Array, Mux
 from usb_protocol.emitters     import DeviceDescriptorCollection
 
 from ...interface.ulpi         import UTMITranslator
@@ -23,9 +23,22 @@ from .packet                   import USBTokenDetector, USBHandshakeGenerator, U
 from .packet                   import USBInterpacketTimer, USBDataPacketGenerator, USBHandshakeDetector
 from .packet                   import USBDataPacketReceiver
 from .reset                    import USBResetSequencer
+from .                         import USBSpeed
 
 from .endpoint                 import USBEndpointMultiplexer
 from .control                  import USBControlEndpoint
+
+
+# Test mode selectors [USB2.0: Table 9-7].
+TEST_J, TEST_K, TEST_SE0_NAK, TEST_PACKET = 1, 2, 3, 4
+
+# The Test_Packet test packet [USB2.0: 7.1.20], as UTMI bytes: the DATA0 PID, the payload, its CRC16.
+TEST_PACKET_BYTES = [0xC3] + [0x00] * 9 + [0xAA] * 8 + [0xEE] * 8 + [0xFE] + [0xFF] * 11 + \
+    [0x7F, 0xBF, 0xDF, 0xEF, 0xF7, 0xFB, 0xFD] + \
+    [0xFC, 0x7E, 0xBF, 0xDF, 0xEF, 0xF7, 0xFB, 0xFD, 0x7E] + [0xB6, 0xCE]
+
+# Idle cycles between test packets: above the high-speed inter-packet gap, well under 125us [7.1.20].
+TEST_PACKET_GAP = 64
 
 
 class USBDevice(Elaboratable):
@@ -369,8 +382,16 @@ class USBDevice(Elaboratable):
         # Device-state management.
         #
 
+        # Test mode [USB2.0: 7.1.20] lasts until a power cycle (a reset of the "usb" domain); bus
+        # resets don't end it.
+        test_mode    = Signal(3)
+        in_test_mode = Signal()
+        m.d.comb += in_test_mode.eq(test_mode != 0)
+        with m.If(endpoint_collection.test_mode_changed):
+            m.d.usb += test_mode.eq(endpoint_collection.new_test_mode)
+
         # On a bus reset, clear our address and configuration.
-        with m.If(reset_sequencer.bus_reset):
+        with m.If(reset_sequencer.bus_reset & ~in_test_mode):
             m.d.usb += [
                 address        .eq(0),
                 configuration  .eq(0),
@@ -423,10 +444,60 @@ class USBDevice(Elaboratable):
             self.suspended        .eq(reset_sequencer.suspended),
 
             self.sof_detected     .eq(token_detector.interface.new_frame),
-            self.reset_detected   .eq(reset_sequencer.bus_reset),
+            self.reset_detected   .eq(reset_sequencer.bus_reset & ~in_test_mode),
 
             self.tx_activity_led  .eq(tx_multiplexer.output.valid),
             self.rx_activity_led  .eq(self.utmi.rx_valid)
         ]
+
+
+        #
+        # Test modes [USB2.0: 7.1.20]: hold the transceiver in high-speed mode, and transmit a
+        # continuous J or K (OpMode 10: no NRZI or bit stuffing), a NAK for every IN token, or the
+        # test packet, repeatedly.
+        #
+        m.submodules.test_nak_generator = test_nak = USBHandshakeGenerator()
+        m.d.comb += test_nak.issue_nak.eq(
+            token_detector.interface.is_in & token_detector.interface.ready_for_response)
+
+        packet       = Array(Const(byte, 8) for byte in TEST_PACKET_BYTES)
+        position     = Signal(range(len(TEST_PACKET_BYTES)))
+        gap          = Signal(range(TEST_PACKET_GAP + 1))
+        packet_valid = Signal()
+        packet_ready = Signal()
+        m.d.comb += packet_valid.eq(gap == 0)
+        with m.If(~packet_valid):
+            m.d.usb += gap.eq(gap - 1)
+        with m.Elif(packet_ready):
+            m.d.usb += position.eq(position + 1)
+            with m.If(position == len(TEST_PACKET_BYTES) - 1):
+                m.d.usb += [position.eq(0), gap.eq(TEST_PACKET_GAP)]
+
+        with m.If(in_test_mode):
+            m.d.comb += [
+                self.speed               .eq(USBSpeed.HIGH),
+                self.utmi.xcvr_select    .eq(USBSpeed.HIGH),
+                self.utmi.term_select    .eq(0),
+                self.utmi.op_mode        .eq(0b00),
+            ]
+            with m.Switch(test_mode):
+                with m.Case(TEST_J, TEST_K):
+                    m.d.comb += [
+                        self.utmi.op_mode   .eq(0b10),
+                        self.utmi.tx_valid  .eq(1),
+                        self.utmi.tx_data   .eq(Mux(test_mode == TEST_J, 0xFF, 0x00)),
+                    ]
+                with m.Case(TEST_SE0_NAK):
+                    m.d.comb += [
+                        self.utmi.tx_valid  .eq(test_nak.tx.valid),
+                        self.utmi.tx_data   .eq(test_nak.tx.data),
+                        test_nak.tx.ready   .eq(self.utmi.tx_ready),
+                    ]
+                with m.Case(TEST_PACKET):
+                    m.d.comb += [
+                        self.utmi.tx_valid  .eq(packet_valid),
+                        self.utmi.tx_data   .eq(packet[position]),
+                        packet_ready        .eq(self.utmi.tx_ready),
+                    ]
 
         return m

@@ -55,6 +55,12 @@ class RequestHandlerInterface:
         O: endpoint_halted[32]    -- Set for each halted endpoint, which responds with STALL.
         O: endpoint_toggle_reset[32] -- Strobed to reset an endpoint's data toggle to DATA0.
 
+        # Test modes [USB2.0: 7.1.20].
+        I: speed[2]               -- The device's current speed (USBSpeed).
+        O: test_mode_changed      -- Strobed to enter test mode `new_test_mode`.
+        O: new_test_mode[3]       -- The test selector (1: Test_J, 2: Test_K, 3: Test_SE0_NAK,
+                                     4: Test_Packet).
+
         # Data rx signals.
         *: rx                     -- The receive stream for any data packets received.
         I: handshakes_in          -- Inputs that indicate when handshakes are detected from the host.
@@ -86,6 +92,10 @@ class RequestHandlerInterface:
         self.clear_endpoint_halt   = Signal(ClearEndpointHaltInterface)
         self.endpoint_halted       = Signal(32)
         self.endpoint_toggle_reset = Signal(32)
+
+        self.speed                 = Signal(2)
+        self.test_mode_changed     = Signal()
+        self.new_test_mode         = Signal(3)
 
         self.rx                    = USBOutStreamInterface()
         self.rx_expected           = Signal()
@@ -380,6 +390,7 @@ class USBRequestHandlerMultiplexer(Elaboratable):
                 interface.status_requested       .eq(shared.status_requested),
                 shared.handshakes_in             .connect(interface.handshakes_in),
                 interface.active_config          .eq(shared.active_config),
+                interface.speed                  .eq(shared.speed),
 
                 shared.rx                        .connect(interface.rx),
                 interface.rx_ready_for_response  .eq(shared.rx_ready_for_response),
@@ -403,6 +414,8 @@ class USBRequestHandlerMultiplexer(Elaboratable):
                 shared.config_changed     .eq(interface.config_changed),
                 shared.new_config         .eq(interface.new_config),
                 shared.clear_endpoint_halt.eq(interface.clear_endpoint_halt),
+                shared.test_mode_changed  .eq(interface.test_mode_changed),
+                shared.new_test_mode      .eq(interface.new_test_mode),
             ]
 
         # The encoder provides the index of the single interface that claims the 

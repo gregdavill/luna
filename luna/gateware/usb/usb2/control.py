@@ -182,6 +182,10 @@ class USBControlEndpoint(Elaboratable):
             interface.endpoint_halted_out          .eq(request_handler.endpoint_halted),
             interface.endpoint_toggle_reset_out    .eq(request_handler.endpoint_toggle_reset),
 
+            request_handler.speed                  .eq(interface.speed),
+            interface.test_mode_changed            .eq(request_handler.test_mode_changed),
+            interface.new_test_mode                .eq(request_handler.new_test_mode),
+
             request_handler.active_config          .eq(interface.active_config),
             interface.config_changed               .eq(request_handler.config_changed),
             interface.new_config                   .eq(request_handler.new_config),

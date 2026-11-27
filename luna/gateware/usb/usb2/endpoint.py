@@ -77,6 +77,11 @@ class EndpointInterface:
         Strobed to reset an endpoint's data toggle to DATA0 (bits as above). Every endpoint
         receives it as :attr:`endpoint_toggle_reset_in`.
 
+    test_mode_changed: Signal(), output from (control) endpoint
+        Strobed to enter test mode :attr:`new_test_mode` [USB2.0: 7.1.20].
+    new_test_mode: Signal(3), output from (control) endpoint
+        The test selector (1: Test_J, 2: Test_K, 3: Test_SE0_NAK, 4: Test_Packet).
+
     timer: InterpacketTimerInterface
         Interface to our interpacket timer.
     data_crc: DataCRCInterface
@@ -105,6 +110,9 @@ class EndpointInterface:
         self.endpoint_halted_in        = Signal(32)
         self.endpoint_toggle_reset_out = Signal(32)
         self.endpoint_toggle_reset_in  = Signal(32)
+
+        self.test_mode_changed         = Signal()
+        self.new_test_mode             = Signal(3)
 
         self.rx                    = USBOutStreamInterface()
         self.rx_complete           = Signal()
@@ -256,6 +264,10 @@ class USBEndpointMultiplexer(Elaboratable):
         self._multiplex_signals(m,
             when='config_changed',
             multiplex=['config_changed', 'new_config']
+        )
+        self._multiplex_signals(m,
+            when='test_mode_changed',
+            multiplex=['test_mode_changed', 'new_test_mode']
         )
 
         # Connect up our transmit interface.

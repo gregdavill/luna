@@ -147,6 +147,8 @@ class USB2StandardRequestTest(USBDeviceTest):
 
         # Features: only ENDPOINT_HALT; not on endpoint zero (clearing it is a no-op).
         self.assertEqual((yield from self.no_data_request(0, SET_FEATURE, DEVICE_REMOTE_WAKEUP)), STALL)
+        # TEST_MODE (Test_Packet): high speed only [7.1.20]; this device is at full speed.
+        self.assertEqual((yield from self.no_data_request(0, SET_FEATURE, 2, 4 << 8)), STALL)
         self.assertEqual((yield from self.no_data_request(2, SET_FEATURE, ENDPOINT_HALT, 0x00)), STALL)
         self.assertEqual((yield from self.no_data_request(2, CLEAR_FEATURE, ENDPOINT_HALT, 0x00)), DATA1)
         self.assertEqual((yield from self.no_data_request(1, SET_FEATURE, 0, 0)), STALL)

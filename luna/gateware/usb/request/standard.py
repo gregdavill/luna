@@ -18,6 +18,7 @@ from usb_protocol.types     import USBStandardFeatures, USBStandardRequests, USB
 from usb_protocol.types.descriptors import StandardDescriptorNumbers
 from usb_protocol.emitters  import DeviceDescriptorCollection
 
+from ..usb2                 import USBSpeed
 from ..usb2.request         import RequestHandlerInterface, USBRequestHandler
 from ..usb2.descriptor      import GetDescriptorHandlerDistributed, GetDescriptorHandlerBlock, GetDescriptorHandlerMux
 from ..stream               import USBInStreamInterface
@@ -89,10 +90,13 @@ class StandardRequestHandler(ControlRequestHandler):
     SetConfiguration and SetInterface reset the data toggles of the endpoints they affect, on
     ``interface.endpoint_toggle_reset``; the latter two also clear their halts [9.1.1.5, 9.4.5].
 
-    DEVICE_REMOTE_WAKEUP, TEST_MODE and SYNCH_FRAME aren't supported, and get a Request Error
-    (STALL), as do requests for an interface, endpoint or configuration that isn't in the
-    configuration descriptors [9.2.7]. With runtime configuration descriptors, these aren't
-    checked, and GET_INTERFACE / SET_INTERFACE aren't supported.
+    SetFeature(TEST_MODE) is accepted at high speed only, and strobes ``interface.test_mode_changed``
+    once its status stage is complete [9.4.9].
+
+    DEVICE_REMOTE_WAKEUP and SYNCH_FRAME aren't supported, and get a Request Error (STALL), as do
+    requests for an interface, endpoint or configuration that isn't in the configuration
+    descriptors [9.2.7]. With runtime configuration descriptors, these aren't checked, and
+    GET_INTERFACE / SET_INTERFACE aren't supported.
 
     Parameters
     ----------
@@ -334,13 +338,22 @@ class StandardRequestHandler(ControlRequestHandler):
                     start_request()
 
 
-                # CLEAR_FEATURE / SET_FEATURE -- only ENDPOINT_HALT is supported [9.4.1, 9.4.9].
+                # CLEAR_FEATURE / SET_FEATURE -- ENDPOINT_HALT, and SetFeature(TEST_MODE) [9.4.1, 9.4.9].
                 for state, setting in (('CLEAR_FEATURE', 0), ('SET_FEATURE', 1)):
                     with m.State(state):
                         feature_ok = Signal(name=f"{state.lower()}_ok")
                         is_endpoint_halt = (setup.recipient == USBRequestRecipient.ENDPOINT) & \
                             (setup.value == USBStandardFeatures.ENDPOINT_HALT)
-                        with m.If(is_endpoint_halt):
+                        is_test_mode = (setup.recipient == USBRequestRecipient.DEVICE) & \
+                            (setup.value == USBStandardFeatures.TEST_MODE)
+                        test_selector = setup.index[8:16]
+
+                        with m.If(is_test_mode):
+                            # Test modes can only be set, at high speed, with a device selector:
+                            # Test_J, Test_K, Test_SE0_NAK or Test_Packet [7.1.20, Table 9-7].
+                            m.d.comb += feature_ok.eq((setting == 1) & (setup.index[0:8] == 0) &
+                                test_selector.matches(1, 2, 3, 4) & (interface.speed == USBSpeed.HIGH))
+                        with m.Elif(is_endpoint_halt):
                             with m.If(is_endpoint_zero):
                                 # No halt on the default control pipe [9.4.5]: clearing it is a
                                 # no-op; setting it is a Request Error.
@@ -348,8 +361,14 @@ class StandardRequestHandler(ControlRequestHandler):
                             with m.Else():
                                 m.d.comb += feature_ok.eq(configured & endpoint_known)
 
-                        def update_halt(setting=setting):
-                            with m.If(~is_endpoint_zero):
+                        def update_feature(setting=setting):
+                            # Test mode is entered once the status stage is complete [9.4.9].
+                            with m.If(is_test_mode):
+                                m.d.comb += [
+                                    interface.test_mode_changed .eq(1),
+                                    interface.new_test_mode     .eq(test_selector),
+                                ]
+                            with m.Elif(~is_endpoint_zero):
                                 m.d.usb += halted.bit_select(endpoint_index, 1).eq(setting)
                                 # ClearFeature(ENDPOINT_HALT): the data toggle is reset to DATA0,
                                 # halted or not [9.4.5].
@@ -361,7 +380,7 @@ class StandardRequestHandler(ControlRequestHandler):
                                         interface.clear_endpoint_halt.number    .eq(endpoint_address[0:4]),
                                     ]
 
-                        handle_no_data_request(feature_ok, update_halt)
+                        handle_no_data_request(feature_ok, update_feature)
                         start_request()
 
 
