@@ -17,6 +17,7 @@ from .lfps       import LFPSTransceiver
 from .scrambling import Scrambler, Descrambler
 from .power      import PHYResetController, LinkPartnerDetector
 from .ctc        import CTCSkipInserter, CTCSkipRemover
+from .coding     import SKP
 from .alignment  import RxWordAligner, RxPacketAligner
 
 class USB3PhysicalLayer(Elaboratable):
@@ -186,22 +187,37 @@ class USB3PhysicalLayer(Elaboratable):
         #
 
         # Clock tolerance compensation / SKP remover.
-        m.submodules.rx_ctc = rx_ctc = CTCSkipRemover()
-        m.d.comb += [
-            # Connect our PHY's receive data directly to our CTC hardware.
-            rx_ctc.sink.data   .eq(phy.rx_data),
-            rx_ctc.sink.ctrl   .eq(phy.rx_datak),
-            rx_ctc.sink.valid  .eq(1),
+        if getattr(phy, "RX_SKP_WHOLE_WORDS", False):
+            # The PHY removes the link partner's SKPs itself, leaving only whole words of them; drop
+            # those, rather than use the general remover (~350 LUTs, and slow at 125MHz).
+            rx_stream = USBRawSuperSpeedStream()
+            skp_word  = (phy.rx_datak == 0b1111) & (phy.rx_data == SKP.value_const().replicate(4))
+            m.d.comb += [
+                rx_stream.data   .eq(phy.rx_data),
+                rx_stream.ctrl   .eq(phy.rx_datak),
+                rx_stream.valid  .eq(~skp_word),
 
-            # Diagnostic output.
-            self.skip_removed         .eq(rx_ctc.skip_removed),
-            self.ctc_bytes_in_buffer  .eq(rx_ctc.bytes_in_buffer),
-        ]
+                self.skip_removed         .eq(skp_word),
+                self.ctc_bytes_in_buffer  .eq(0),
+            ]
+        else:
+            m.submodules.rx_ctc = rx_ctc = CTCSkipRemover()
+            m.d.comb += [
+                # Connect our PHY's receive data directly to our CTC hardware.
+                rx_ctc.sink.data   .eq(phy.rx_data),
+                rx_ctc.sink.ctrl   .eq(phy.rx_datak),
+                rx_ctc.sink.valid  .eq(1),
+
+                # Diagnostic output.
+                self.skip_removed         .eq(rx_ctc.skip_removed),
+                self.ctc_bytes_in_buffer  .eq(rx_ctc.bytes_in_buffer),
+            ]
+            rx_stream = rx_ctc.source
 
         # Word align the data, so it's easily handleable internally.
         m.submodules.aligner = aligner = RxWordAligner()
         m.d.comb += [
-            aligner.sink           .stream_eq(rx_ctc.source),
+            aligner.sink           .stream_eq(rx_stream),
             self.raw_source        .tap(aligner.source),
 
             self.alignment_offset  .eq(aligner.alignment_offset)
