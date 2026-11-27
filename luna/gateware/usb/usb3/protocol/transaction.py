@@ -425,3 +425,55 @@ class TransactionPacketReceiver(Elaboratable):
                     ]
 
         return m
+
+
+class PingResponder(Elaboratable):
+    """ Answers PING TPs with PING_RESPONSE TPs [USB3.2r1: 8.5.7, 8.5.8]: one for each PING, its
+    endpoint number and direction copied from the PING (not validated).
+
+    Attributes
+    ----------
+    header_sink: HeaderQueue(), input stream
+        Header packets from the link layer (the PINGs are taken; TPs are also the TP receiver's).
+    header_source: HeaderQueue(), output stream
+        PING_RESPONSE TPs to the link layer.
+    address: Signal(7), input
+        The device's address.
+    """
+
+    def __init__(self):
+        self.header_sink   = HeaderQueue()
+        self.header_source = HeaderQueue()
+        self.address       = Signal(7)
+
+    def elaborate(self, platform):
+        m = Module()
+        sink, source = self.header_sink, self.header_source
+
+        pending   = Signal()
+        endpoint  = Signal(4)
+        direction = Signal()
+
+        response = NRDYHeaderPacket()     # (PING_RESPONSE: NRDY's fields [Table 8-24])
+        m.d.comb += [
+            source.valid               .eq(pending),
+            source.header              .eq(response),
+            response.type              .eq(HeaderPacketType.TRANSACTION),
+            response.device_address    .eq(self.address),
+            response.subtype           .eq(TransactionPacketSubtype.PING_RESPONSE),
+            response.direction         .eq(direction),
+            response.endpoint_number   .eq(endpoint),
+        ]
+        with m.If(source.valid & source.ready):
+            m.d.ss += pending.eq(0)
+
+        is_ping = (sink.get_type() == HeaderPacketType.TRANSACTION) & \
+            (sink.header.dw1[0:4] == TransactionPacketSubtype.PING)
+        with m.If(sink.valid & is_ping):
+            m.d.comb += sink.ready.eq(1)
+            m.d.ss += [
+                pending    .eq(1),
+                direction  .eq(sink.header.dw1[7]),
+                endpoint   .eq(sink.header.dw1[8:12]),
+            ]
+        return m

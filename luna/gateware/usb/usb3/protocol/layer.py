@@ -12,6 +12,7 @@ from ...stream        import USBRawSuperSpeedStream
 
 from .link_management import LinkManagementPacketHandler
 from .timestamp       import TimestampPacketReceiver
+from .transaction     import PingResponder
 from .endpoint        import SuperSpeedEndpointInterface
 from .transaction     import TransactionPacketGenerator, TransactionPacketReceiver
 from .data            import DataHeaderReceiver
@@ -79,6 +80,14 @@ class USB3ProtocolLayer(Elaboratable):
             self.bus_interval.eq(itp_handler.bus_interval_counter),
             self.itp_received.eq(itp_handler.update_received),
         ]
+
+        #
+        # PING -> PING_RESPONSE [8.5.7].
+        #
+        m.submodules.ping_responder = ping_responder = PingResponder()
+        hp_demux.add_consumer(ping_responder.header_sink)
+        hp_mux.add_producer(ping_responder.header_source)
+        m.d.comb += ping_responder.address.eq(self.current_address)
 
 
         #

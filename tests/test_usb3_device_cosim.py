@@ -32,6 +32,7 @@ BULK_EP, BULK_OUT_EP, BULK_MPS = EP_IN & 0x7F, EP_OUT, MPS
 
 TRANSACTION, DATA, ITP = 4, 8, 12               # header packet types
 ACK, NRDY, ERDY, STATUS, STALL = 1, 2, 3, 4, 5  # TP subtypes
+PING, PING_RESPONSE = 7, 8
 MAX_BURST = 8
 ADDRESS   = 0x12
 
@@ -377,6 +378,16 @@ class DeviceCosimTest(unittest.TestCase):
             await host.send_header(ctx, ITP | (0x1ABC << 5) | (0x0123 << 19))
             await ctx.tick("ss")
             self.assertEqual(ctx.get(top.dev.bus_interval), 0x1ABC)
+            await host.quiet(ctx)
+            result["done"] = True
+
+        run_cosim(script)
+
+    def test_ping(self):
+        async def script(host, ctx, top, result):
+            # PING -> PING_RESPONSE, its endpoint and direction copied [USB3.2r1: 8.5.7].
+            await host.send_tp(ctx, ACKHeaderPacket, subtype=PING, endpoint_number=BULK_EP, direction=1)
+            host.check_tp(await host.wait_tp(ctx), PING_RESPONSE, BULK_EP, direction=1)
             await host.quiet(ctx)
             result["done"] = True
 
