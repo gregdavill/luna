@@ -70,6 +70,8 @@ class USB3ControlEndpoint(Elaboratable):
         """
         handler = StandardRequestHandler(descriptors)
         self._request_handlers.append(handler)
+        # Exposed so the design can read its state: U1/U2 enables, SET_SEL latencies, isochronous delay.
+        self.standard_request_handler = handler
 
 
     def elaborate(self, platform):

@@ -94,7 +94,7 @@ class Top(Elaboratable):
         m = Module()
         self.descriptors = descriptors(max_burst=MAX_BURST)
         self.dev = dev = USBSuperSpeedDevice(phy=None, sync_frequency=125e6, link_layer=self.link)
-        dev.add_standard_control_endpoint(self.descriptors)
+        self.control = dev.add_standard_control_endpoint(self.descriptors)
         ep_in  = SuperSpeedStreamInEndpoint(endpoint_number=BULK_EP, max_packet_size=BULK_MPS,
             max_burst=MAX_BURST)
         ep_out = SuperSpeedStreamOutEndpoint(endpoint_number=BULK_OUT_EP, max_packet_size=BULK_MPS,
@@ -289,6 +289,7 @@ def setup_packet(bm_request_type, request, value=0, index=0, length=0):
 
 
 GET_DESCRIPTOR, SET_ADDRESS, GET_CONFIGURATION, SET_CONFIGURATION = 6, 5, 8, 9
+SET_SEL, SET_ISOCH_DELAY = 48, 49
 
 
 def run_cosim(script, max_cycles=200_000):
@@ -389,6 +390,25 @@ class DeviceCosimTest(unittest.TestCase):
             await host.send_tp(ctx, ACKHeaderPacket, subtype=PING, endpoint_number=BULK_EP, direction=1)
             host.check_tp(await host.wait_tp(ctx), PING_RESPONSE, BULK_EP, direction=1)
             await host.quiet(ctx)
+            result["done"] = True
+
+        run_cosim(script)
+
+    def test_set_isoch_delay_and_sel(self):
+        async def script(host, ctx, top, result):
+            handler = top.control.standard_request_handler
+
+            # SET_ISOCH_DELAY (wValue: ns) [USB3.2r1: 9.4.11].
+            await host.control_out(ctx, setup_packet(0x00, SET_ISOCH_DELAY, 0x1234))
+            self.assertEqual(ctx.get(handler.isochronous_delay), 0x1234)
+
+            # SET_SEL (6 bytes: U1SEL, U1PEL, U2SEL, U2PEL) [9.4.12]: SETUP, the OUT data DP, STATUS.
+            await host.setup_stage(ctx, setup_packet(0x00, SET_SEL, 0, 0, 6))
+            await host.send_dp(ctx, 0, 0, bytes([0x0A, 0x0B, 0x34, 0x12, 0x78, 0x56]))
+            host.check_tp(await host.wait_tp(ctx), ACK, 0, data_sequence=1)
+            await host.status_stage(ctx)
+            self.assertEqual((ctx.get(handler.u1_sel), ctx.get(handler.u1_pel), ctx.get(handler.u2_sel),
+                ctx.get(handler.u2_pel)), (0x0A, 0x0B, 0x1234, 0x5678))
             result["done"] = True
 
         run_cosim(script)

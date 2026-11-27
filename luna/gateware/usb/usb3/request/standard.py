@@ -32,8 +32,9 @@ class StandardRequestHandler(Elaboratable):
     Handled: GET_STATUS (device: self powered, U1/U2/LTM enable; interface; endpoint: halt),
     CLEAR_FEATURE / SET_FEATURE (ENDPOINT_HALT, U1_ENABLE, U2_ENABLE, LTM_ENABLE, FUNCTION_SUSPEND),
     SET_ADDRESS, GET_DESCRIPTOR, GET_CONFIGURATION, SET_CONFIGURATION, GET_INTERFACE, SET_INTERFACE,
-    SET_ISOCH_DELAY, SET_SEL (accepted, values not kept). Others, or requests naming an interface or
-    endpoint that isn't in the configuration, get a Request Error (STALL).
+    SET_ISOCH_DELAY and SET_SEL (values kept on ``isochronous_delay`` and ``u1_sel`` ... ``u2_pel``).
+    Others, or requests naming an interface or endpoint that isn't in the configuration, get a
+    Request Error (STALL).
 
     Endpoint halt state is output on ``interface.endpoint_halted`` (a halted endpoint responds with
     STALL); ClearFeature(ENDPOINT_HALT) and SetInterface reset the endpoints' sequence numbers
@@ -56,6 +57,14 @@ class StandardRequestHandler(Elaboratable):
         self.u1_enable  = Signal()
         self.u2_enable  = Signal()
         self.ltm_enable = Signal()
+
+        # SET_ISOCH_DELAY [9.4.11]: the delay from the host to the device, in ns (wValue).
+        self.isochronous_delay = Signal(16)
+        # SET_SEL [9.4.12]: the system exit latencies U1SEL, U1PEL, U2SEL and U2PEL, in us.
+        self.u1_sel = Signal(8)
+        self.u1_pel = Signal(8)
+        self.u2_sel = Signal(16)
+        self.u2_pel = Signal(16)
 
 
     def handle_register_write_request(self, m, new_value_signal, write_strobe, stall_condition=0):
@@ -430,20 +439,29 @@ class StandardRequestHandler(Elaboratable):
 
                 # SET_ISOCH_DELAY -- The host is trying to inform us of our isochronous delay.
                 with m.State('SET_ISOCH_DELAY'):
-                    # TODO: store this data aside once we support ISOCH
-                    #self.handle_register_write_request(m, interface.new_config, interface.config_changed)
-
-                    # ACK our status stage, when appropriate.
+                    # ACK our status stage, when appropriate, and keep the delay.
                     with m.If(self.interface.status_requested):
                         m.d.comb += self.interface.handshakes_out.send_ack.eq(1)
+                        m.d.ss   += self.isochronous_delay.eq(setup.value)
                         m.next = 'IDLE'
 
 
                 # SET_SEL -- set our System Exit Latencies
                 with m.State('SET_SEL'):
-                    # TODO: use the actual latencies once we support USB3 power states
+                    # Keep the latencies (6 bytes: U1SEL, U1PEL, U2SEL, U2PEL, little-endian).
+                    sel_word = Signal()
+                    with m.If(interface.rx.valid.any()):
+                        m.d.ss += sel_word.eq(1)
+                        with m.If(interface.rx.first | ~sel_word):
+                            m.d.ss += [
+                                self.u1_sel  .eq(interface.rx.data[0:8]),
+                                self.u1_pel  .eq(interface.rx.data[8:16]),
+                                self.u2_sel  .eq(interface.rx.data[16:32]),
+                            ]
+                        with m.Else():
+                            m.d.ss += self.u2_pel.eq(interface.rx.data[0:16])
 
-                    # ACK the data that's coming in, once we get it; but ignore it for now
+                    # ACK the data that's coming in, once we get it.
                     data_received = falling_edge_detected(m, interface.rx.valid, domain="ss")
                     with m.If(data_received):
                         m.d.comb += self.interface.handshakes_out.send_ack.eq(1)
