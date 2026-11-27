@@ -53,7 +53,13 @@ class LTSSMController(Elaboratable):
         The frequency of the SS clock domain; used for computing timeouts.
     loosen_requirements: bool
         If True, the requirements will be relaxed from the USB3 specification, in order
-        to make things work a little more easily on a variety of PHYs and setups.
+        to make things work a little more easily on a variety of PHYs and setups: Polling.LFPS
+        also moves on to Polling.RxEQ on receiving TS1s once our 16 LFPS bursts are sent, without
+        the LFPS handshake [USB3.2r1: 7.5.4.3.2].
+
+    Compliance mode [7.5.4.3.2, 7.5.5] only emits the compliance patterns when built with
+    LUNA_COMPLIANCE set; otherwise it restarts link training, so a flaky link doesn't stay in
+    Compliance. With ``ss_disabled_fallback``, a Polling.LFPS timeout leads to eSS.Disabled instead.
     """
 
     # LTSSM states, in order; ``state`` is the index of the current one (debug).
