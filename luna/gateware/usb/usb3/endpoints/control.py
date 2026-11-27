@@ -194,6 +194,10 @@ class USB3ControlEndpoint(Elaboratable):
         # Always set the endpoint number in our handshakes.
         m.d.comb += handshakes_out.endpoint_number  .eq(self._endpoint_number),
 
+        # ... and NumP 1: an ACK with NumP 0 to a SETUP would flow-control the transfer until an
+        # ERDY [USB3.2r1: 8.12.2], which we never send.
+        m.d.comb += handshakes_out.number_of_packets.eq(1)
+
         #
         # DATA stage handling.
         #

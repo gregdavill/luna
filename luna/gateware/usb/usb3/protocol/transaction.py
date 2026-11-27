@@ -45,7 +45,7 @@ class HandshakeGeneratorInterface(Record):
             ('endpoint_number', 7, DIR_FANIN),
             ('retry_required',  1, DIR_FANIN),
             ('next_sequence',   5, DIR_FANIN),
-            ('number_of_packets', 5, DIR_FANIN), # ACK/ERDY NumP; 0 is sent as 1.
+            ('number_of_packets', 5, DIR_FANIN), # ACK NumP (0: can't accept more); ERDY NumP (0 sent as 1).
             ('direction',         1, DIR_FANIN), # NRDY/ERDY endpoint direction (USBDirection).
 
             # Commands.
@@ -261,7 +261,7 @@ class TransactionPacketGenerator(Elaboratable):
                     endpoint_number  .eq(interface.endpoint_number),
                     data_error       .eq(interface.retry_required),
                     next_sequence    .eq(interface.next_sequence),
-                    erdy_packets     .eq(Mux(interface.number_of_packets == 0, 1, interface.number_of_packets)),
+                    erdy_packets     .eq(interface.number_of_packets),
                     tp_direction     .eq(interface.direction),
                     device_address   .eq(self.address)
                 ]
@@ -283,6 +283,7 @@ class TransactionPacketGenerator(Elaboratable):
                     direction         = USBDirection.OUT,
                     retry             = data_error,
                     data_sequence     = next_sequence,
+                    # As requested: zero when the endpoint can't accept more (flow control) [8.10.2].
                     number_of_packets = erdy_packets,
                 )
 
@@ -300,7 +301,7 @@ class TransactionPacketGenerator(Elaboratable):
                 send_packet(ERDYHeaderPacket,
                     subtype           = TransactionPacketSubtype.ERDY,
                     direction         = tp_direction,
-                    number_of_packets = erdy_packets,
+                    number_of_packets = Mux(erdy_packets == 0, 1, erdy_packets),
                 )
 
 
