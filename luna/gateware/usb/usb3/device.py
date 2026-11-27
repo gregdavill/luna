@@ -28,10 +28,13 @@ from ..stream              import USBRawSuperSpeedStream, SuperSpeedStreamInterf
 class USBSuperSpeedDevice(Elaboratable):
     """ Core gateware common to all LUNA USB3 devices. """
 
-    def __init__(self, *, phy, sync_frequency=None, ss_disabled_fallback=False):
+    def __init__(self, *, phy, sync_frequency=None, ss_disabled_fallback=False, link_layer=None):
+        """ `link_layer` (simulation): replaces the physical and link layers with an Elaboratable that
+        has USB3LinkLayer's protocol-side interface, e.g. a host model for co-simulation. """
         self._phy = phy
         self._sync_frequency = sync_frequency
         self._ss_disabled_fallback = ss_disabled_fallback
+        self._link_layer = link_layer
 
         # Create a collection of endpoints for this device.
         self._endpoints = []
@@ -114,19 +117,22 @@ class USBSuperSpeedDevice(Elaboratable):
         configuration = Signal(8, init=0)
 
 
-        #
-        # Physical layer.
-        #
-        m.submodules.physical = physical = USB3PhysicalLayer(
-            phy            = self._phy,
-            sync_frequency = sync_frequency
-        )
+        if self._link_layer is not None:
+            m.submodules.link = link = self._link_layer
+        else:
+            #
+            # Physical layer.
+            #
+            m.submodules.physical = physical = USB3PhysicalLayer(
+                phy            = self._phy,
+                sync_frequency = sync_frequency
+            )
 
-        #
-        # Link layer.
-        #
-        m.submodules.link = link = USB3LinkLayer(physical_layer=physical,
-            ss_disabled_fallback=self._ss_disabled_fallback)
+            #
+            # Link layer.
+            #
+            m.submodules.link = link = USB3LinkLayer(physical_layer=physical,
+                ss_disabled_fallback=self._ss_disabled_fallback)
         m.d.comb += [
             self.link_trained     .eq(link.trained),
             self.link_in_reset    .eq(link.in_reset),
@@ -222,10 +228,12 @@ class USBSuperSpeedDevice(Elaboratable):
         #
 
         # Tap our transmit and receive lines, so they can be externally analyzed.
+        if self._link_layer is None:
+            m.d.comb += [
+                self.rx_data_tap   .tap(physical.source),
+                self.tx_data_tap   .tap(physical.sink),
+            ]
         m.d.comb += [
-            self.rx_data_tap   .tap(physical.source),
-            self.tx_data_tap   .tap(physical.sink),
-
             self.ep_tx_stream  .tap(protocol.endpoint_interface.tx, tap_ready=True),
             self.ep_tx_length  .eq(protocol.endpoint_interface.tx_length)
         ]
