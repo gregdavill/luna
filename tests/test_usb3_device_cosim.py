@@ -30,7 +30,7 @@ from .test_usb3_standard_requests import descriptors, EP_IN, EP_OUT, MPS
 
 BULK_EP, BULK_OUT_EP, BULK_MPS = EP_IN & 0x7F, EP_OUT, MPS
 
-TRANSACTION, DATA = 4, 8                       # header packet types
+TRANSACTION, DATA, ITP = 4, 8, 12               # header packet types
 ACK, NRDY, ERDY, STATUS, STALL = 1, 2, 3, 4, 5  # TP subtypes
 MAX_BURST = 8
 ADDRESS   = 0x12
@@ -92,7 +92,7 @@ class Top(Elaboratable):
     def elaborate(self, platform):
         m = Module()
         self.descriptors = descriptors(max_burst=MAX_BURST)
-        dev = USBSuperSpeedDevice(phy=None, sync_frequency=125e6, link_layer=self.link)
+        self.dev = dev = USBSuperSpeedDevice(phy=None, sync_frequency=125e6, link_layer=self.link)
         dev.add_standard_control_endpoint(self.descriptors)
         ep_in  = SuperSpeedStreamInEndpoint(endpoint_number=BULK_EP, max_packet_size=BULK_MPS,
             max_burst=MAX_BURST)
@@ -179,6 +179,22 @@ class Host:
         ctx.set(hq.valid, 0)
         await ctx.tick("ss")
 
+    async def send_header(self, ctx, dw0, dw1=0, dw2=0):
+        """ Sends a raw header packet. """
+        hq = self.link.header_source
+        ctx.set(hq.header.dw0, dw0)
+        ctx.set(hq.header.dw1, dw1)
+        ctx.set(hq.header.dw2, dw2)
+        ctx.set(hq.valid, 1)
+        for _ in range(100):
+            await ctx.tick("ss")
+            if ctx.get(hq.ready):
+                break
+        else:
+            raise AssertionError("header packet not accepted")
+        ctx.set(hq.valid, 0)
+        await ctx.tick("ss")
+
     async def send_dp(self, ctx, endpoint, sequence, payload, *, setup=False, direction=0):
         link = self.link
         header = link.data_header_from_host
@@ -224,6 +240,13 @@ class Host:
                 return self.dps.pop(0)
             await ctx.tick("ss")
         raise AssertionError(("no DP from the device", [(hex(a), hex(b)) for a, b, _ in self.tps]))
+
+    async def quiet(self, ctx, cycles=300):
+        """ Checks for no TP or DP from the device for `cycles` (LMPs aside). """
+        for _ in range(cycles):
+            await ctx.tick("ss")
+        tps = [tp for tp in self.tps if (tp[0] & 0x1F) == TRANSACTION]
+        assert not tps and not self.dps, ([(hex(a), hex(b)) for a, b, _ in tps], self.dps)
 
     def check_tp(self, tp, subtype, endpoint, **expect):
         assert tp["type"] == TRANSACTION, tp
@@ -344,6 +367,17 @@ class DeviceCosimTest(unittest.TestCase):
 
             # Nothing else was sent.
             self.assertTrue(not host.tps and not host.dps, (host.tps, host.dps))
+            result["done"] = True
+
+        run_cosim(script)
+
+    def test_itp(self):
+        async def script(host, ctx, top, result):
+            # An ITP: bus interval counter 0x1ABC, delta 0x0123 [USB3.2r1: 8.7].
+            await host.send_header(ctx, ITP | (0x1ABC << 5) | (0x0123 << 19))
+            await ctx.tick("ss")
+            self.assertEqual(ctx.get(top.dev.bus_interval), 0x1ABC)
+            await host.quiet(ctx)
             result["done"] = True
 
         run_cosim(script)

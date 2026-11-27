@@ -33,8 +33,10 @@ class USB3ProtocolLayer(Elaboratable):
         self.current_address       = Signal(7)
         self.current_configuration = Signal(7)
 
-        # Current timestamp.
+        # Current timestamp (from ITPs [USB3.2r1: 8.7]): the bus interval counter, and a strobe
+        # for each ITP.
         self.bus_interval          = Signal(14)
+        self.itp_received          = Signal()
 
 
     def elaborate(self, platform):
@@ -74,7 +76,8 @@ class USB3ProtocolLayer(Elaboratable):
         hp_demux.add_consumer(itp_handler.header_sink)
 
         m.d.comb += [
-            self.bus_interval.eq(itp_handler.bus_interval_counter)
+            self.bus_interval.eq(itp_handler.bus_interval_counter),
+            self.itp_received.eq(itp_handler.update_received),
         ]
 
 

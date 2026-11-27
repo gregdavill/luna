@@ -54,6 +54,11 @@ class USBSuperSpeedDevice(Elaboratable):
         self.ss_disabled    = Signal()
         self.ss_training    = Signal()
 
+        # Isochronous timing: the host's bus interval counter (125us intervals) from its ITPs, and a
+        # strobe for each ITP [USB3.2r1: 8.7].
+        self.bus_interval   = Signal(14)
+        self.itp_received   = Signal()
+
         # Temporary, debug signals.
         self.rx_data_tap         = USBRawSuperSpeedStream()
         self.tx_data_tap         = USBRawSuperSpeedStream()
@@ -149,6 +154,8 @@ class USBSuperSpeedDevice(Elaboratable):
         m.submodules.protocol = protocol = USB3ProtocolLayer(link_layer=link)
         m.d.comb += [
             protocol.current_address        .eq(address),
+            self.bus_interval               .eq(protocol.bus_interval),
+            self.itp_received               .eq(protocol.itp_received),
             protocol.current_configuration  .eq(configuration)
         ]
 
