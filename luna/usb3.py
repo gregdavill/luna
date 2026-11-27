@@ -9,5 +9,6 @@
 from .gateware.usb.usb3.device              import USBSuperSpeedDevice
 from .gateware.usb.usb3.application.request import SuperSpeedRequestHandlerInterface, SuperSpeedRequestHandler
 from .gateware.usb.usb3.endpoints.stream    import SuperSpeedStreamInEndpoint, SuperSpeedStreamOutEndpoint
+from .gateware.usb.usb3.endpoints.isochronous import SuperSpeedIsochronousStreamInEndpoint, SuperSpeedIsochronousStreamOutEndpoint
 
 __all__ = ['USBSuperSpeedDevice', 'SuperSpeedRequestHandler']
