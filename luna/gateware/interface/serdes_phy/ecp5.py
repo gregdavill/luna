@@ -501,6 +501,7 @@ class ECP5SerDesResetSequencer(Elaboratable):
 
         # Reset in.
         self.reset          = Signal()
+        self.rx_restart     = Signal()  # asynchronous; restarts only the receiver's sequence
 
         # Status in.
         self.tx_pll_locked  = Signal()
@@ -540,7 +541,9 @@ class ECP5SerDesResetSequencer(Elaboratable):
         rx_has_signal = Signal()
         rx_cdr_locked = Signal()
         rx_coding_err = Signal()
+        rx_restart    = Signal()
         m.submodules += [
+            FFSynchronizer(self.rx_restart,    rx_restart,    o_domain="ss"),
             FFSynchronizer(self.tx_pll_locked, tx_pll_locked, o_domain="ss"),
             FFSynchronizer(self.rx_has_signal, rx_has_signal, o_domain="ss"),
             FFSynchronizer(self.rx_cdr_locked, rx_cdr_locked, o_domain="ss"),
@@ -602,7 +605,7 @@ class ECP5SerDesResetSequencer(Elaboratable):
                 apply_resets(m, tx_pll=0, tx_pcs=0, rx_cdr=0, rx_pcs=1)
                 apply_readys(m, tx_pcs=1, rx_pcs=0)
 
-                with m.If(~rx_has_signal):
+                with m.If(~rx_has_signal | rx_restart):
                     m.d.ss += timer.eq(0)
                 with m.Else():
                     with m.If(timer + 1 != self.RX_LOS_CYCLES):
@@ -636,7 +639,7 @@ class ECP5SerDesResetSequencer(Elaboratable):
                     m.d.ss += timer.eq(0)
                     m.next = "CHECK_FOR_CDR_LOCK"
 
-                with m.If(~rx_has_signal):
+                with m.If(~rx_has_signal | rx_restart):
                     m.next = "WAIT_FOR_RX_SIGNAL"
                 with m.If(~tx_pll_locked):
                     m.next = "WAIT_FOR_TXPLL_LOCK"
@@ -656,7 +659,7 @@ class ECP5SerDesResetSequencer(Elaboratable):
                         m.d.ss += timer.eq(0)
                         m.next = "APPLY_RXPCS_RESET"
 
-                with m.If(~rx_has_signal):
+                with m.If(~rx_has_signal | rx_restart):
                     m.next = "WAIT_FOR_RX_SIGNAL"
                 with m.If(~tx_pll_locked):
                     m.next = "WAIT_FOR_TXPLL_LOCK"
@@ -683,7 +686,7 @@ class ECP5SerDesResetSequencer(Elaboratable):
                     m.d.ss += timer.eq(0)
                     m.next = "CHECK_FOR_RXPCS_LOCK"
 
-                with m.If(~rx_has_signal):
+                with m.If(~rx_has_signal | rx_restart):
                     m.next = "WAIT_FOR_RX_SIGNAL"
                 with m.If(~tx_pll_locked):
                     m.next = "WAIT_FOR_TXPLL_LOCK"
@@ -703,7 +706,7 @@ class ECP5SerDesResetSequencer(Elaboratable):
                         m.d.ss += timer.eq(0)
                         m.next = "IDLE"
 
-                with m.If(~rx_has_signal):
+                with m.If(~rx_has_signal | rx_restart):
                     m.next = "WAIT_FOR_RX_SIGNAL"
                 with m.If(~tx_pll_locked):
                     m.next = "WAIT_FOR_TXPLL_LOCK"
@@ -715,7 +718,7 @@ class ECP5SerDesResetSequencer(Elaboratable):
 
                 with m.If(rx_coding_err):
                     m.next = "APPLY_RXPCS_RESET"
-                with m.If(~rx_has_signal):
+                with m.If(~rx_has_signal | rx_restart):
                     m.next = "WAIT_FOR_RX_SIGNAL"
                 with m.If(~tx_pll_locked):
                     m.next = "WAIT_FOR_TXPLL_LOCK"
@@ -731,9 +734,14 @@ class ECP5SerDes(Elaboratable):
     multiplexer. ``tx_pads`` and ``rx_pads`` are then pairs, indexed by channel. Both channels are
     configured alike, and the PHY logic (reset sequencer, SCI, data path) serves the active one; the
     inactive channel's TX is held in electrical idle. ``lane`` may only change with the PHY in reset.
+
+    By default, the reset sequencer runs in ``ss``, and ``reset`` resets the whole DCU, its TX PLL
+    included, which stops the PIPE clock. So ``ss`` can't be clocked from the PIPE clock. For that,
+    name a free-running clock domain as ``control_domain``: the sequencer then runs in it, only its
+    reset resets the DCU, and ``reset`` only restarts the receiver, so the PIPE clock keeps running.
     """
 
-    def __init__(self, pll_config, tx_pads, rx_pads, dual=0, channel=0):
+    def __init__(self, pll_config, tx_pads, rx_pads, dual=0, channel=0, control_domain=None):
         assert dual    in [0, 1]
         assert channel in [0, 1, (0, 1)]
 
@@ -742,6 +750,7 @@ class ECP5SerDes(Elaboratable):
         self._rx_pads       = rx_pads
         self._dual          = dual
         self._channel       = channel
+        self._control_domain = control_domain
 
         # Since we run at the 5 GT/s data rate, we always operate with 2x gearing;
         # the ECP5 fabric is not fast enough to process this much data otherwise.
@@ -828,9 +837,18 @@ class ECP5SerDes(Elaboratable):
         #
 
         # The SerDes needs to be brought up gradually; we'll do that here.
-        m.submodules.reset_sequencer = reset = ECP5SerDesResetSequencer()
+        if self._control_domain is None:
+            m.submodules.reset_sequencer = reset = ECP5SerDesResetSequencer()
+            m.d.comb += reset.reset.eq(self.reset)
+            dcu_reset = self.reset
+        else:
+            # Sequence from the free-running domain, whose reset alone resets the DCU; ``reset``
+            # only restarts the receiver.
+            m.submodules.reset_sequencer = reset = \
+                DomainRenamer({"ss": self._control_domain})(ECP5SerDesResetSequencer())
+            m.d.comb += reset.rx_restart.eq(self.reset)
+            dcu_reset = ResetSignal(self._control_domain, allow_reset_less=True)
         m.d.comb += [
-            reset.reset         .eq(self.reset),
             reset.tx_pll_locked .eq(~tx_lol),
             reset.rx_has_signal .eq(~rx_los),
             reset.rx_cdr_locked .eq(~rx_lol),
@@ -889,8 +907,8 @@ class ECP5SerDes(Elaboratable):
             i_D_FFC_MACROPDB        = 1,
 
             # DCU — reset
-            i_D_FFC_MACRO_RST       = self.reset,
-            i_D_FFC_DUAL_RST        = self.reset,
+            i_D_FFC_MACRO_RST       = dcu_reset,
+            i_D_FFC_DUAL_RST        = dcu_reset,
 
             # DCU — clocking
             i_D_REFCLKI             = self._pll.refclk,
@@ -1336,11 +1354,18 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
         This output is not implemented. External logic may drive it if necessary.
 
     ``channel=(0, 1)`` uses both channels of the DCU, one at a time: ``tx_pads`` and ``rx_pads`` are
-    then pairs, indexed by channel. Besides the PIPE signals, this PHY has:
+    then pairs, indexed by channel. ``control_domain`` names a free-running clock domain to sequence
+    the SerDes from, so that the MAC can be clocked from the PIPE clock (see ECP5SerDes). Each
+    ``reset`` is then answered with a PhyStatus pulse, as the transmitter stays up.
+
+    Besides the PIPE signals, this PHY has:
 
     lane : Signal(), input
         With ``channel=(0, 1)``, the active channel. It may only change while the PHY is in reset
         (see ECP5SerDes).
+    tx_ready : Signal(), output
+        The transmitter is up, and so the PIPE clock runs. With ``control_domain``, a MAC domain
+        clocked from the PIPE clock can be held in reset until then. This signal is asynchronous.
     tx_polarity : Signal(), input
         If asserted, the transmitter inverts its serial data: for a board with its TX pair swapped,
         say. A USB 3 receiver detects and corrects an inverted lane itself, so this is only needed
@@ -1359,7 +1384,8 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
         clock runs. These signals are asynchronous.
     """
 
-    def __init__(self, *, tx_pads, rx_pads, channel=0, dual=0, refclk_frequency):
+    def __init__(self, *, tx_pads, rx_pads, channel=0, dual=0, refclk_frequency,
+                 control_domain=None):
         super().__init__(width=2)
 
         self._tx_pads                 = tx_pads
@@ -1367,8 +1393,10 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
         self._channel                 = channel
         self._dual                    = dual
         self._refclk_frequency        = refclk_frequency
+        self._control_domain          = control_domain
 
         self.lane                     = Signal()
+        self.tx_ready                 = Signal()
         self.tx_polarity              = Signal()
 
         self.debug_tx_pll_locked      = Signal()
@@ -1396,11 +1424,28 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
             rx_pads     = self._rx_pads,
             dual        = self._dual,
             channel     = self._channel,
+            control_domain = self._control_domain,
         )
 
         # Our soft PHY includes some logic that needs to run synchronously to the PIPE clock; create
         # a local clock domain to drive it.
         m.domains.pipe = ClockDomain(async_reset=True)
+
+        # PhyStatus is asserted while the transmitter isn't ready. With a control domain, ``reset``
+        # leaves the transmitter up, so also assert it through each reset and for 63 cycles after:
+        # the MAC's PHY reset controller waits for PhyStatus to rise, then fall.
+        phy_status = Signal()
+        if self._control_domain is None:
+            m.d.comb += phy_status.eq(~serdes.tx_ready)
+        else:
+            phy_reset   = Signal()
+            status_hold = Signal(range(64), init=63)
+            m.submodules += FFSynchronizer(self.reset, phy_reset, o_domain="pipe")
+            with m.If(phy_reset):
+                m.d.pipe += status_hold.eq(63)
+            with m.Elif(status_hold != 0):
+                m.d.pipe += status_hold.eq(status_hold - 1)
+            m.d.comb += phy_status.eq(~serdes.tx_ready | (status_hold != 0))
         m.d.comb += [
             ClockSignal("pipe")     .eq(serdes.pclk),
         ]
@@ -1443,7 +1488,8 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
             serdes.rx_termination   .eq(self.rx_termination),
             lfps_generator.generate .eq(self.tx_detrx_lpbk & self.tx_elec_idle),
 
-            self.phy_status         .eq(~serdes.tx_ready),
+            self.phy_status         .eq(phy_status),
+            self.tx_ready           .eq(serdes.tx_ready),
             self.rx_valid           .eq(serdes.rx_ready),
             self.rx_status          .eq(serdes.rx_status),
             self.rx_elec_idle       .eq(~lfps_detector.present),
