@@ -774,6 +774,12 @@ class ECP5SerDes(Elaboratable):
         # RX status
         self.rx_status      = Signal(3)
 
+        # Raw DCU status, for bring-up; asynchronous. See ECP5SerDesPIPE.
+        self.debug_tx_pll_locked = Signal()
+        self.debug_rx_has_signal = Signal()
+        self.debug_rx_cdr_locked = Signal()
+        self.debug_resets        = Signal(5)
+
 
     def elaborate(self, platform):
         m = Module()
@@ -816,6 +822,12 @@ class ECP5SerDes(Elaboratable):
             reset.rx_coding_err .eq(rx_err),
             self.tx_ready       .eq(reset.tx_pcs_ready),
             self.rx_ready       .eq(reset.rx_pcs_ready),
+
+            self.debug_tx_pll_locked.eq(~tx_lol),
+            self.debug_rx_has_signal.eq(~rx_los),
+            self.debug_rx_cdr_locked.eq(~rx_lol),
+            self.debug_resets       .eq(Cat(self.reset, reset.tx_pll_reset, reset.tx_pcs_reset,
+                                            reset.rx_cdr_reset, reset.rx_pcs_reset)),
         ]
 
         # Generate the PIPE interface clock from the half rate transmit byte clock, and use it to drive
@@ -1261,6 +1273,18 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
         If asserted, the transmitter inverts its serial data: for a board with its TX pair swapped,
         say. A USB 3 receiver detects and corrects an inverted lane itself, so this is only needed
         with a link partner that doesn't. This signal is asynchronous.
+
+    debug_tx_pll_locked : Signal(), output
+    debug_rx_has_signal : Signal(), output
+    debug_rx_cdr_locked : Signal(), output
+    debug_resets : Signal(5), output
+    debug_tx_ready : Signal(), output
+    debug_pclk_beat : Signal(), output
+        Raw DCU status, for bring-up. With the PIPE clock stopped, none of it reaches the PIPE
+        signals, which cross on that clock. In order: TX PLL lock; RX signal present; RX CDR lock;
+        the reset sequencer's reset input, then its TX PLL, TX PCS, RX CDR and RX PCS resets;
+        its TX ready; and a heartbeat, which toggles every 2**20 PIPE clock cycles while the PIPE
+        clock runs. These signals are asynchronous.
     """
 
     def __init__(self, *, tx_pads, rx_pads, channel=0, dual=0, refclk_frequency):
@@ -1273,6 +1297,13 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
         self._refclk_frequency        = refclk_frequency
 
         self.tx_polarity              = Signal()
+
+        self.debug_tx_pll_locked      = Signal()
+        self.debug_rx_has_signal      = Signal()
+        self.debug_rx_cdr_locked      = Signal()
+        self.debug_resets             = Signal(5)
+        self.debug_tx_ready           = Signal()
+        self.debug_pclk_beat          = Signal()
 
 
     def elaborate(self, platform):
@@ -1300,6 +1331,12 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
         m.d.comb += [
             ClockSignal("pipe")     .eq(serdes.pclk),
         ]
+
+        # Count the PIPE clock in this domain. A counter on a new domain, driven from ``pclk``
+        # outside the PHY, can rename the clock net that a constraint on ``pclk`` refers to.
+        pclk_count = Signal(21)
+        m.d.pipe += pclk_count.eq(pclk_count + 1)
+        m.d.comb += self.debug_pclk_beat.eq(pclk_count[-1])
 
 
         #
@@ -1341,6 +1378,12 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
             serdes.tx_datak         .eq(self.tx_datak),
             self.rx_data            .eq(serdes.rx_data),
             self.rx_datak           .eq(serdes.rx_datak),
+
+            self.debug_tx_pll_locked.eq(serdes.debug_tx_pll_locked),
+            self.debug_rx_has_signal.eq(serdes.debug_rx_has_signal),
+            self.debug_rx_cdr_locked.eq(serdes.debug_rx_cdr_locked),
+            self.debug_resets       .eq(serdes.debug_resets),
+            self.debug_tx_ready     .eq(serdes.tx_ready),
         ]
 
         return m
