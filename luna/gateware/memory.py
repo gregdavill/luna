@@ -8,8 +8,10 @@
 This module contains definitions of memory units that work well for USB applications.
 """
 
-from amaranth import Elaboratable, Module, Signal, DomainRenamer
+from amaranth            import Cat, Elaboratable, Module, ResetSignal, Signal, DomainRenamer
+from amaranth.lib.cdc    import AsyncFFSynchronizer, FFSynchronizer
 from amaranth.lib.memory import Memory
+from amaranth.utils      import exact_log2
 
 
 class TransactionalizedFIFO(Elaboratable):
@@ -221,3 +223,178 @@ class TransactionalizedFIFO(Elaboratable):
             m = DomainRenamer({"sync": self.domain})(m)
 
         return m
+
+
+
+class FastAsyncFIFO(Elaboratable):
+    """ Clock domain crossing FIFO whose read side runs from registers.
+
+    :class:`amaranth.lib.fifo.AsyncFIFO` derives ``r_rdy`` from a combinational compare of its Gray
+    code pointers, and feeds that into the read address of its memory. With a fast read clock, such
+    as the ECP5 SerDes' 250MHz PIPE clock, that path doesn't meet timing. Here, the ``w_rdy`` and
+    ``r_rdy`` flags are registers, computed a cycle ahead from the next pointer values, and the read
+    address is the read pointer register. In exchange, each flag takes a cycle longer to see a change
+    made on the other side.
+
+    The memory is read asynchronously (LUT RAM, on most FPGAs), so ``r_data`` holds the oldest entry
+    whenever ``r_rdy`` is asserted. The ports and resets otherwise behave as :class:`AsyncFIFO`'s:
+    the write domain's reset empties the FIFO, and is reported on ``r_rst``; a read domain reset
+    leaves the FIFO's contents alone. There are no level outputs.
+
+    Parameters
+    ----------
+    width: int
+        The width of each entry.
+    depth: int
+        The number of entries; a power of two, at least 2.
+    w_domain: str
+        The write clock domain.
+    r_domain: str
+        The read clock domain.
+
+    Attributes
+    ----------
+    w_data: Signal(width), input
+    w_en: Signal(), input
+    w_rdy: Signal(), output
+        Write port. ``w_data`` is written on each cycle that has both ``w_en`` and ``w_rdy`` asserted.
+    r_data: Signal(width), output
+    r_en: Signal(), input
+    r_rdy: Signal(), output
+        Read port. ``r_data`` is consumed on each cycle that has both ``r_en`` and ``r_rdy`` asserted.
+    r_rst: Signal(), output
+        Asserted, for at least one read domain cycle, after the write domain's reset has emptied
+        the FIFO.
+    """
+
+    def __init__(self, *, width, depth, w_domain="write", r_domain="read"):
+        if depth < 2 or depth & (depth - 1):
+            raise ValueError(f"FIFO depth must be a power of two, at least 2, not {depth}")
+
+        self.width     = width
+        self.depth     = depth
+        self._w_domain = w_domain
+        self._r_domain = r_domain
+
+        #
+        # I/O port
+        #
+        self.w_data = Signal(width)
+        self.w_en   = Signal()
+        self.w_rdy  = Signal()
+
+        self.r_data = Signal(width)
+        self.r_en   = Signal()
+        self.r_rdy  = Signal()
+        self.r_rst  = Signal()
+
+
+    def elaborate(self, platform):
+        m = Module()
+
+        w_domain = self._w_domain
+        r_domain = self._r_domain
+
+        # The pointers carry one more bit than the address, to tell a full FIFO from an empty one.
+        address_bits = exact_log2(self.depth)
+        pointer_bits = address_bits + 1
+
+        m.submodules.storage = storage = Memory(shape=self.width, depth=self.depth, init=[])
+        write_port = storage.write_port(domain=w_domain)
+        read_port  = storage.read_port(domain="comb")
+
+        # The read pointers aren't reset by the read domain's reset, which would leave them out of
+        # step with the write pointer; the write domain's reset moves them instead (below).
+        r_bin  = Signal(pointer_bits, reset_less=True)
+        r_gray = Signal(pointer_bits, reset_less=True)
+
+        #
+        # Write side.
+        #
+        w_bin   = Signal(pointer_bits)
+        w_gray  = Signal(pointer_bits)
+        w_full  = Signal()
+
+        # The read pointer, in the write domain.
+        w_r_gray = Signal(pointer_bits)
+        m.submodules.r_gray_cdc = FFSynchronizer(r_gray, w_r_gray, o_domain=w_domain)
+
+        # The FIFO is full when the write pointer is the read pointer with its top two bits inverted.
+        full_gray   = Cat(w_r_gray[:-2], ~w_r_gray[-2:])
+
+        do_write    = self.w_en & ~w_full
+        w_bin_next  = (w_bin + 1)[:pointer_bits]
+        w_gray_next = _to_gray(w_bin_next)
+
+        m.d.comb += [
+            self.w_rdy        .eq(~w_full),
+            write_port.addr   .eq(w_bin[:address_bits]),
+            write_port.data   .eq(self.w_data),
+            write_port.en     .eq(do_write),
+        ]
+        with m.If(do_write):
+            m.d[w_domain] += [
+                w_bin   .eq(w_bin_next),
+                w_gray  .eq(w_gray_next),
+                w_full  .eq(w_gray_next == full_gray),
+            ]
+        with m.Else():
+            m.d[w_domain] += w_full.eq(w_gray == full_gray)
+
+        #
+        # Read side.
+        #
+        r_empty = Signal(init=1)
+
+        # The write pointer, in the read domain.
+        r_w_gray = Signal(pointer_bits)
+        m.submodules.w_gray_cdc = FFSynchronizer(w_gray, r_w_gray, o_domain=r_domain)
+
+        # The write domain's reset reaches the read domain asserted asynchronously, and released
+        # synchronously. While it's asserted, the read pointer follows the write pointer, which
+        # empties the FIFO.
+        w_reset = ResetSignal(w_domain, allow_reset_less=True)
+        r_reset = Signal()
+        m.submodules.reset_cdc = AsyncFFSynchronizer(w_reset, r_reset, o_domain=r_domain)
+
+        do_read     = self.r_en & self.r_rdy
+        r_bin_next  = (r_bin + 1)[:pointer_bits]
+        r_gray_next = _to_gray(r_bin_next)
+
+        m.d.comb += [
+            self.r_rdy        .eq(~r_empty & ~r_reset),
+            read_port.addr    .eq(r_bin[:address_bits]),
+            self.r_data       .eq(read_port.data),
+        ]
+        with m.If(r_reset):
+            m.d[r_domain] += [
+                r_bin       .eq(_from_gray(r_w_gray)),
+                r_gray      .eq(r_w_gray),
+                r_empty     .eq(1),
+                self.r_rst  .eq(1),
+            ]
+        with m.Elif(do_read):
+            m.d[r_domain] += [
+                r_bin       .eq(r_bin_next),
+                r_gray      .eq(r_gray_next),
+                r_empty     .eq(r_gray_next == r_w_gray),
+                self.r_rst  .eq(0),
+            ]
+        with m.Else():
+            m.d[r_domain] += [
+                r_empty     .eq(r_gray == r_w_gray),
+                self.r_rst  .eq(0),
+            ]
+
+        return m
+
+
+def _to_gray(value):
+    return value ^ (value >> 1)
+
+
+def _from_gray(value):
+    bits = [value[-1]]
+    for bit in reversed(value[:-1]):
+        bits.insert(0, bits[0] ^ bit)
+    return Cat(*bits)
