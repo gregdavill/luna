@@ -323,6 +323,9 @@ class HeaderPacketReceiver(Elaboratable):
             m.d.ss += lxu_pending.eq(1)
         with m.If(self.acknowledge_power_state):
             m.d.ss += lpma_pending.eq(1)
+        # A power state request taken before the link went down (Recovery) is stale: drop it.
+        with m.If(~self.enable):
+            m.d.ss += [lau_pending.eq(0), lxu_pending.eq(0)]
 
         # LPMA isn't sent (an upstream port never initiates U3); counting it would hold the
         # transmitter forever.

@@ -24,6 +24,8 @@ class _Bench(Elaboratable):
         self.transmitter   = PacketTransmitter()      # decodes received link commands
         self.receiver      = HeaderPacketReceiver()   # sends our link commands
         self.decoder       = LinkCommandDetector()    # decodes what the receiver sends
+        self.enable        = Signal(init=1)           # the receiver's (link_ready)
+        self.source_ready  = Signal(init=1)           # the transmitter takes link commands
 
     def elaborate(self, platform):
         m = Module()
@@ -35,8 +37,9 @@ class _Bench(Elaboratable):
             self.transmitter.sink    .stream_eq(self.host_commands.source, omit={'ready'}),
             self.host_commands.source.ready.eq(1),
             self.decoder.sink        .stream_eq(self.receiver.source, omit={'ready'}),
-            self.receiver.source.ready.eq(1),
-            self.receiver.enable     .eq(1),
+            self.decoder.sink.valid  .eq(self.receiver.source.valid & self.source_ready),
+            self.receiver.source.ready.eq(self.source_ready),
+            self.receiver.enable     .eq(self.enable),
         ]
         return m
 
@@ -116,6 +119,40 @@ class LinkPowerCommandTest(unittest.TestCase):
             ctx.set(rx.reject_power_state, 0)
             commands, lau_sent = await sent_commands(ctx, bench, 20, strobe=rx.lau_sent)
             self.assertEqual((commands, lau_sent), ([LinkCommand.LXU], 0))
+        simulate(test)
+
+    def test_no_power_state_answer_after_the_link_goes_down(self):
+        async def ticks(ctx, count):
+            for _ in range(count):
+                await ctx.tick("ss")
+
+        async def accept(ctx, rx):
+            ctx.set(rx.accept_power_state, 1)
+            await ctx.tick("ss")
+            ctx.set(rx.accept_power_state, 0)
+
+        async def test(ctx, bench):
+            rx = bench.receiver
+            # Accepted while a link command is held up, then the link goes down and back up.
+            ctx.set(bench.source_ready, 0)
+            await ticks(ctx, 10)
+            await accept(ctx, rx)
+            ctx.set(bench.enable, 0)
+            await ticks(ctx, 5)
+            ctx.set(bench.enable, 1)
+            await ticks(ctx, 5)
+            ctx.set(bench.source_ready, 1)
+            commands, lau_sent = await sent_commands(ctx, bench, 100, strobe=rx.lau_sent)
+            self.assertNotIn(LinkCommand.LAU, commands)
+            self.assertEqual(lau_sent, 0)
+
+            # Accepted while the link is down.
+            ctx.set(bench.enable, 0)
+            await ticks(ctx, 5)
+            await accept(ctx, rx)
+            ctx.set(bench.enable, 1)
+            commands, lau_sent = await sent_commands(ctx, bench, 100, strobe=rx.lau_sent)
+            self.assertEqual((commands, lau_sent), ([LinkCommand.LGOOD] + [LinkCommand.LCRD] * 4, 0))
         simulate(test)
 
 
