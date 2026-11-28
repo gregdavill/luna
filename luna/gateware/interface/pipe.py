@@ -381,10 +381,11 @@ class AsyncPIPEInterface(PIPEInterface, Elaboratable):
                                 .eq(phy_rx_bus_signals),
             rx_fifo.w_en        .eq(gear_advance),
         ]
-        m.d.comb += [
-            mac_rx_bus_signals  .eq(rx_fifo.r_data),
-            rx_fifo.r_en        .eq(1)
-        ]
+        # Register the received bus as it leaves the FIFO. The FIFO's read data can be an
+        # asynchronous memory read, and the MAC's receive logic behind it (the CTC SKP remover,
+        # say) is deep. Every signal on the bus takes the same extra cycle.
+        m.d.sync += mac_rx_bus_signals.eq(rx_fifo.r_data)
+        m.d.comb += rx_fifo.r_en.eq(1)
 
 
         #
