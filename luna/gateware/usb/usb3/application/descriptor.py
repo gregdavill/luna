@@ -96,6 +96,8 @@ class GetDescriptorHandler(Elaboratable):
         #
         # Connect up each of our generators.
         #
+        selected        = self._stream_type()
+        selected_length = Signal(16)
 
         with m.Switch(self.value):
 
@@ -105,25 +107,47 @@ class GetDescriptorHandler(Elaboratable):
                 # If the value matches the given type number...
                 with m.Case(type_number << 8 | index):
 
-                    # ... connect the relevant generator to our output.
+                    # ... select the relevant generator.
                     m.d.comb += [
                         generator.start       .eq(self.start),
                         generator.max_length  .eq(self.length),
-                    ]
 
-                    # Buffer the output stream to improve timings.
-                    with m.If(~self.tx.valid.any() | self.tx.ready):
-                        m.d.sync += [
-                            self.tx               .stream_eq(generator.stream, omit={'ready'}),
-                            self.tx_length        .eq(generator.output_length)
-                        ]
-                        m.d.comb += [
-                            generator.stream.ready.eq(1),
-                        ]
+                        selected              .stream_eq(generator.stream, omit={'ready'}),
+                        generator.stream.ready.eq(selected.ready),
+                        selected_length       .eq(generator.output_length),
+                    ]
 
             # If none of our descriptors match, stall any request that comes in.
             with m.Default():
                 m.d.comb += self.stall.eq(self.start)
+
+        #
+        # Buffer the output stream (two entries, skid style) to improve timings: the generators'
+        # ready is then a register, so the endpoint's ready doesn't reach their ROM addressing.
+        #
+        skid        = self._stream_type()
+        skid_length = Signal(16)
+        skid_full   = Signal()
+        m.d.comb += selected.ready.eq(~skid_full)
+
+        with m.If(~self.tx.valid.any() | self.tx.ready):
+            with m.If(skid_full):
+                m.d.sync += [
+                    self.tx               .stream_eq(skid, omit={'ready'}),
+                    self.tx_length        .eq(skid_length),
+                    skid_full             .eq(0),
+                ]
+            with m.Else():
+                m.d.sync += [
+                    self.tx               .stream_eq(selected, omit={'ready'}),
+                    self.tx_length        .eq(selected_length),
+                ]
+        with m.Elif(selected.valid.any() & ~skid_full):
+            m.d.sync += [
+                skid                      .stream_eq(selected, omit={'ready'}),
+                skid_length               .eq(selected_length),
+                skid_full                 .eq(1),
+            ]
 
         # Convert our sync domain to the domain requested by the user, if necessary.
         if self._domain != "sync":
