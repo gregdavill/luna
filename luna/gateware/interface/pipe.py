@@ -9,7 +9,8 @@
 from amaranth import *
 from amaranth.lib.cdc  import FFSynchronizer, ResetSynchronizer
 from amaranth.lib.enum import IntEnum
-from amaranth.lib.fifo import AsyncFIFOBuffered
+
+from ..memory          import FastAsyncFIFO
 
 
 class PIPEInterface(Elaboratable):
@@ -212,16 +213,17 @@ class AsyncPIPEInterface(PIPEInterface, Elaboratable):
     domain: str
         The MAC's clock domain.
     fifo: class
-        The clock domain crossing FIFO used for each data bus. Any FIFO class will do that takes
+        The clock domain crossing FIFO used for each data bus. The default, ``FastAsyncFIFO``,
+        has registered flags, so a fast PHY clock meets timing. Any FIFO class will do that takes
         ``width``, ``depth``, ``w_domain`` and ``r_domain`` arguments, and has ``w_data``, ``w_en``,
         ``r_data`` and ``r_en`` ports, as Amaranth's do.
     fifo_depth: int
-        The depth of each FIFO. The data buses have no flow control: each FIFO is written and read
-        once per word, ignoring its flags, so its depth has to cover the latency of its flags on
-        both sides. A FIFO whose flags are registers needs to be deeper.
+        The depth of each FIFO, 8 by default. The data buses have no flow control: each FIFO is
+        written and read once per word, ignoring its flags, so its depth has to cover the latency
+        of its flags on both sides. A FIFO whose flags are registers needs to be deeper.
     """
 
-    def __init__(self, phy, *, width, domain="ss", fifo=AsyncFIFOBuffered, fifo_depth=4):
+    def __init__(self, phy, *, width, domain="ss", fifo=FastAsyncFIFO, fifo_depth=8):
         if width < phy.width:
             raise ValueError(f"Async PIPE interface cannot adapt PHY data bus width {phy.width} "
                              f"to MAC data bus width {width}")

@@ -99,6 +99,26 @@ class AsyncPIPEInterfaceTest(unittest.TestCase):
         )
 
 
+    def test_default_fifos(self):
+        for phase in self.PHASES:
+            with self.subTest(phase=phase):
+                self.assertEqual(self.slips(phase=phase), 0)
+
+
+    def test_coincident_clock_edges(self):
+        """ PHY clock edges on the MAC clock's: with a little jitter, each synchronizer's latency
+        then varies by a cycle from word to word. 8 deep, either FIFO covers that; a 4-deep
+        AsyncFIFOBuffered doesn't. """
+        coincident = 8e-9
+        for fifo, depth in [(FastAsyncFIFO, 8), (AsyncFIFOBuffered, 8)]:
+            with self.subTest(fifo=fifo.__name__, depth=depth):
+                slips = self.slips(phase=coincident, jitter=0.1e-9, fifo=fifo, fifo_depth=depth)
+                self.assertEqual(slips, 0)
+
+        slips = self.slips(phase=coincident, jitter=0.1e-9, fifo=AsyncFIFOBuffered, fifo_depth=4)
+        self.assertGreater(slips, 0)
+
+
     def test_fifo_choice(self):
         for fifo, depth in [(AsyncFIFOBuffered, 4), (FastAsyncFIFO, 8)]:
             for phase in self.PHASES:
