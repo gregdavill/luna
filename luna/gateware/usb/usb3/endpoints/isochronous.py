@@ -63,7 +63,8 @@ class SuperSpeedIsochronousStreamInEndpoint(Elaboratable):
         WORDS        = self._max_packet_size // 4
 
         # The packet buffer: words, read out a packet at a time.
-        m.submodules.fifo = fifo = SyncFIFOBuffered(width=32, depth=WORDS * self._buffer_packets)
+        fifo = SyncFIFOBuffered(width=32, depth=WORDS * self._buffer_packets)
+        m.submodules.fifo = DomainRenamer("ss")(fifo)
         m.d.comb += [
             fifo.w_data      .eq(self.stream.data),
             fifo.w_en        .eq(self.stream.valid.all()),

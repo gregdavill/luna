@@ -10,6 +10,8 @@
   zero-length packet with LPF when there's no data; no handshakes;
 - isochronous OUT: packets delivered without handshakes, a corrupted one dropped;
 - interrupt IN (a stream endpoint with an interrupt descriptor): as bulk.
+
+The isochronous IN endpoint is also tested alone, clocked by `ss` only.
 """
 
 import struct
@@ -19,6 +21,7 @@ from amaranth import *
 from amaranth.sim import Simulator
 
 from usb_protocol.emitters import SuperSpeedDeviceDescriptorCollection
+from usb_protocol.types    import USBDirection
 
 from luna.gateware.usb.usb3.device import USBSuperSpeedDevice
 from luna.gateware.usb.usb3.protocol.transaction import ACKHeaderPacket
@@ -115,6 +118,47 @@ def run(script, max_cycles=200_000):
     sim.run_until(max_cycles * 8e-9)
     assert result.get("done"), result
     return result
+
+
+def run_iso_in(dut, action, cycles):
+    """ Clocks an isochronous IN endpoint alone, in `ss` only (no `sync` clock): a word counter is
+    its source, and the transmitter takes every word. `action(ctx, cycle)` drives the rest, before
+    each clock edge. Returns the packets sent: (sequence number, EOB, words); no words for a ZLP. """
+    interface, packets = dut.interface, []
+
+    async def testbench(ctx):
+        word = 0
+        ctx.set(interface.tx.ready, 1)
+        ctx.set(interface.tx_idle, 1)
+        ctx.set(dut.stream.valid, 0b1111)
+        for cycle in range(cycles):
+            ctx.set(dut.stream.data, word)
+            action(ctx, cycle)
+            word += ctx.get(dut.stream.ready)
+            header = (ctx.get(interface.tx_sequence_number), ctx.get(interface.tx_end_of_burst), [])
+            if ctx.get(interface.tx_zlp):
+                packets.append(header)
+            if ctx.get(interface.tx.valid):
+                if ctx.get(interface.tx.first):
+                    packets.append(header)
+                packets[-1][2].append(ctx.get(interface.tx.data))
+            await ctx.tick("ss")
+
+    sim = Simulator(dut)
+    sim.add_clock(8e-9, domain="ss")
+    sim.add_testbench(testbench)
+    sim.run()
+    return packets
+
+
+def ack(ctx, dut, strobe, *, sequence=0, nump=1):
+    """ An ACK TP for the isochronous IN endpoint `dut` when `strobe`; none otherwise. """
+    handshakes = dut.interface.handshakes_in
+    ctx.set(handshakes.ack_received, strobe)
+    ctx.set(handshakes.endpoint_number, dut._endpoint_number)
+    ctx.set(handshakes.direction, USBDirection.IN)
+    ctx.set(handshakes.next_sequence, sequence)
+    ctx.set(handshakes.number_of_packets, nump)
 
 
 class IsochronousCosimTest(unittest.TestCase):
@@ -219,6 +263,14 @@ class IsochronousCosimTest(unittest.TestCase):
             self.assertTrue(list(words) == list(range(words[0], words[0] + len(words))) and words[0] >= 0x10000)
 
         run(script)
+
+
+class IsochronousInEndpointTest(unittest.TestCase):
+    def test_ss_domain_only(self):
+        dut = SuperSpeedIsochronousStreamInEndpoint(endpoint_number=ISO_IN, max_packet_size=64,
+            packets_per_interval=2)
+        packets = run_iso_in(dut, lambda ctx, cycle: ack(ctx, dut, cycle == 100, nump=2), cycles=200)
+        self.assertEqual(packets, [(0, 0, list(range(16))), (1, 1, list(range(16, 32)))])
 
 
 if __name__ == "__main__":
