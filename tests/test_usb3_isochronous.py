@@ -306,6 +306,15 @@ class IsochronousInEndpointTest(unittest.TestCase):
         packets = run_iso_in(dut, action, cycles=400)
         self.assertEqual(packets, [(0, 0, list(range(16))), (0, 0, list(range(16, 32)))])
 
+    def test_last_packet_flag_at_32_packets(self):
+        with self.assertRaises(ValueError):
+            SuperSpeedIsochronousStreamInEndpoint(endpoint_number=ISO_IN, packets_per_interval=33)
+        dut = SuperSpeedIsochronousStreamInEndpoint(endpoint_number=ISO_IN, max_packet_size=64,
+            packets_per_interval=32)
+        packets = run_iso_in(dut, lambda ctx, cycle: ack(ctx, dut, cycle == 100, sequence=30, nump=2),
+            cycles=200)
+        self.assertEqual([(sequence, eob) for sequence, eob, _ in packets], [(30, 0), (31, 1)])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -35,14 +35,15 @@ class SuperSpeedIsochronousStreamInEndpoint(Elaboratable):
         wMaxPacketSize (a multiple of 4; 1024 for more than one packet per service interval).
     packets_per_interval: int
         Packets per service interval: (bMaxBurst + 1) x (Mult + 1) of the endpoint companion
-        descriptor.
+        descriptor; at most 32, as LPF is found by sequence number.
     buffer_packets: int
         Packets buffered (at least 1).
     """
 
     def __init__(self, *, endpoint_number, max_packet_size=1024, packets_per_interval=1, buffer_packets=2):
         assert max_packet_size % 4 == 0 and 0 < max_packet_size <= 1024
-        assert 1 <= packets_per_interval <= 48
+        if not 1 <= packets_per_interval <= 32:
+            raise ValueError(f"packets_per_interval must be 1 to 32, not {packets_per_interval}")
         self._endpoint_number      = endpoint_number
         self._max_packet_size      = max_packet_size
         self._packets_per_interval = packets_per_interval
