@@ -40,10 +40,19 @@ class StandardRequestHandler(Elaboratable):
     STALL); ClearFeature(ENDPOINT_HALT) and SetInterface reset the endpoints' sequence numbers
     (``interface.endpoint_sequence_reset`` strobes) [9.4.5, 8.12.1]. SetConfiguration clears halts
     (and resets all endpoints, through ``config_changed``).
+
+    Parameters
+    ----------
+    descriptors: DeviceDescriptorCollection
+        The descriptors served by GET_DESCRIPTOR.
+    skiplist: iterable of functions that accept a SetupPacket and return a condition
+        Standard requests that this handler leaves to another one: a string descriptor generated
+        at run time, for example.
     """
 
-    def __init__(self, descriptors: DeviceDescriptorCollection):
+    def __init__(self, descriptors: DeviceDescriptorCollection, *, skiplist=()):
         self.descriptors = descriptors
+        self._skiplist   = list(skiplist)
         configuration = parse_configurations(descriptors)
         self._interfaces   = configuration.interfaces or {}
         self._self_powered = configuration.self_powered
@@ -228,14 +237,27 @@ class StandardRequestHandler(Elaboratable):
         ##
         ## Handlers.
         ##
-        with m.If(setup.type == USBRequestType.STANDARD):
+
+        # The requests handled here: Standard ones that aren't skiplisted. The decision gates every
+        # output of the FSM, so it's registered as each SETUP arrives: a skiplist compares setup
+        # packet fields, and in front of those outputs it doesn't meet 125MHz timing. IDLE uses
+        # the combinational decision, to start on the SETUP itself.
+        skipped = Const(0)
+        for condition in self._skiplist:
+            skipped = skipped | condition(setup)
+        ours   = (setup.type == USBRequestType.STANDARD) & ~skipped
+        ours_r = Signal()
+        with m.If(setup.received):
+            m.d.ss += ours_r.eq(ours)
+
+        with m.If(ours_r | setup.received):
             with m.FSM(domain="ss"):
 
                 # IDLE -- not handling any active request
                 with m.State('IDLE'):
 
                     # If we've received a new setup packet, handle it.
-                    with m.If(setup.received):
+                    with m.If(setup.received & ours):
 
                         # Select which standard packet we're going to handler.
                         with m.Switch(setup.request):

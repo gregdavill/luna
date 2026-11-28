@@ -79,13 +79,15 @@ class USBSuperSpeedDevice(Elaboratable):
         self._endpoints.append(endpoint)
 
 
-    def add_standard_control_endpoint(self, descriptors: DeviceDescriptorCollection):
+    def add_standard_control_endpoint(self, descriptors: DeviceDescriptorCollection, **kwargs):
         """ Adds a control endpoint with standard request handlers to the device.
 
         Parameters
         ----------
         descriptors: DeviceDescriptorCollection
             The descriptors to use for this device.
+
+        Other keyword arguments (``skiplist``) are passed on to ``StandardRequestHandler``.
 
         Return value
         ------------
@@ -95,7 +97,7 @@ class USBSuperSpeedDevice(Elaboratable):
         # TODO: split out our standard request handlers
 
         control_endpoint = USB3ControlEndpoint()
-        control_endpoint.add_standard_request_handlers(descriptors)
+        control_endpoint.add_standard_request_handlers(descriptors, **kwargs)
         self.add_endpoint(control_endpoint)
 
         return control_endpoint

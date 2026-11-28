@@ -95,8 +95,8 @@ class Host:
         return int.from_bytes(data, "little") if result == "ACK" else None
 
 
-def run(test, configured=True):
-    dut = StandardRequestHandler(descriptors(max_burst=8))
+def run(test, configured=True, skiplist=()):
+    dut = StandardRequestHandler(descriptors(max_burst=8), skiplist=skiplist)
 
     async def tb(ctx):
         ctx.set(dut.interface.active_config, 1 if configured else 0)
@@ -187,6 +187,59 @@ class StandardRequestHandlerTest(unittest.TestCase):
             self.assertEqual((await host.request(ENDPOINT, R.CLEAR_FEATURE, 0, 0x00))[0], "ACK")
             self.assertEqual((await host.request(INTERFACE, R.SET_INTERFACE, 0, 0))[0], "STALL")
         run(test, configured=False)
+
+    @staticmethod
+    def string_3(setup):
+        """ A skiplist entry: GET_DESCRIPTOR(string 3), left to another handler. """
+        return (setup.request == R.GET_DESCRIPTOR) & (setup.value == 0x0303)
+
+    async def send_setup(self, host, ctx, dut, request, value, length):
+        """ Sends only the SETUP of a device-to-host request. """
+        setup = dut.interface.setup
+        ctx.set(setup.type, USBRequestType.STANDARD)
+        ctx.set(setup.recipient, DEVICE)
+        ctx.set(setup.request, request)
+        ctx.set(setup.value, value)
+        ctx.set(setup.length, length)
+        ctx.set(setup.is_in_request, 1)
+        ctx.set(setup.received, 1)
+        await host.tick()
+        ctx.set(setup.received, 0)
+
+    async def assert_silent(self, host, ctx, dut):
+        """ Runs a data stage and a status stage, and checks that the handler answers neither. """
+        iface = dut.interface
+        for strobe in (iface.data_requested, iface.status_requested):
+            ctx.set(strobe, 1)
+            for _ in range(4):
+                self.assertFalse(ctx.get(iface.tx.valid))
+                self.assertFalse(ctx.get(iface.handshakes_out.send_ack))
+                self.assertFalse(ctx.get(iface.handshakes_out.send_stall))
+                await host.tick()
+                ctx.set(strobe, 0)
+
+    def test_skiplist(self):
+        # A skiplisted request gets no data and no handshake from this handler.
+        async def test(host, ctx, dut):
+            await self.send_setup(host, ctx, dut, R.GET_DESCRIPTOR, 0x0303, 255)
+            await self.assert_silent(host, ctx, dut)
+
+            # The other requests are still handled, GET_DESCRIPTOR included.
+            self.assertEqual(await host.get_status(DEVICE), 0)
+            result, data = await host.request(DEVICE, R.GET_DESCRIPTOR, 0x0100, 0, 18, data_in=True)
+            self.assertEqual((result, data), ("ACK", bytes([18, 1, 0x20, 0x03])))
+        run(test, skiplist=[self.string_3])
+
+    def test_skiplist_mid_request(self):
+        # The host gives up on a GET_DESCRIPTOR after its SETUP, leaving this handler mid-request,
+        # and sends a skiplisted request: that one still gets nothing from this handler.
+        async def test(host, ctx, dut):
+            await self.send_setup(host, ctx, dut, R.GET_DESCRIPTOR, 0x0100, 18)
+            for _ in range(4):
+                await host.tick()
+            await self.send_setup(host, ctx, dut, R.GET_DESCRIPTOR, 0x0303, 255)
+            await self.assert_silent(host, ctx, dut)
+        run(test, skiplist=[self.string_3])
 
 
 if __name__ == "__main__":

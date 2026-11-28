@@ -59,16 +59,17 @@ class USB3ControlEndpoint(Elaboratable):
         self._request_handlers.append(request_handler)
 
 
-    def add_standard_request_handlers(self, descriptors: DeviceDescriptorCollection):
+    def add_standard_request_handlers(self, descriptors: DeviceDescriptorCollection, **kwargs):
         """ Adds a handlers for the standard USB requests.
 
-        This will handle all Standard-type requests; so any additional request handlers
-        must not handle Standard requests.
+        This will handle all Standard-type requests, except those matched by a ``skiplist``; so any
+        additional request handlers must not handle other Standard requests.
 
-        Parameters:
-
+        Keyword arguments (``skiplist``) are passed on to ``StandardRequestHandler``. A skiplisted
+        request needs another handler. Once that handler is added, requests that aren't Standard
+        are no longer stalled automatically: add a ``StallOnlyRequestHandler`` for them.
         """
-        handler = StandardRequestHandler(descriptors)
+        handler = StandardRequestHandler(descriptors, **kwargs)
         self._request_handlers.append(handler)
         # Exposed so the design can read its state: U1/U2 enables, SET_SEL latencies, isochronous delay.
         self.standard_request_handler = handler
