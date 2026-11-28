@@ -35,6 +35,9 @@ class LFPSSquareWaveDetector(Elaboratable):
     ----------
     rx_gpio: Signal(), input
         The current state of the Rx lines, as retrieved by our SerDes.
+    rx_valid: Signal(), input
+        High while the receiver is decoding valid symbols (SuperSpeed data). No LFPS is reported
+        then: seen through a low-speed input, data can toggle like LFPS. Asynchronous.
     present: Signal(), output
         High whenever we detect an LFPS toggling.
     """
@@ -51,16 +54,19 @@ class LFPSSquareWaveDetector(Elaboratable):
         #
         # I/O ports
         #
-        self.rx_gpio = Signal() # i
-        self.present = Signal() # o
+        self.rx_gpio  = Signal() # i
+        self.rx_valid = Signal() # i
+        self.present  = Signal() # o
 
 
     def elaborate(self, platform):
         m = Module()
 
-        # Synchronize the GPIO to our clock domain.
-        rx_gpio = Signal()
+        # Synchronize the GPIO and the receiver's state to our clock domain.
+        rx_gpio  = Signal()
+        rx_valid = Signal()
         m.submodules += FFSynchronizer(self.rx_gpio, rx_gpio, o_domain="pipe")
+        m.submodules += FFSynchronizer(self.rx_valid, rx_valid, o_domain="pipe")
 
         # Our mechanism is simple: we measure the length of any periods of consecutive highs and lows
         # we see, and then check to see when they're both in acceptable ranges. Theoretically, we should
@@ -143,10 +149,12 @@ class LFPSSquareWaveDetector(Elaboratable):
         # Final detection.
         #
 
-        # Whenever both our time high and time low are in range, we have a valid period.
+        # Whenever both our time high and time low are in range, we have a valid period. A square
+        # wave can't decode as valid symbols, so while the receiver is decoding them, what we see
+        # is data.
         time_high_valid = ((total_time_high >= self._half_cycle_min) & (total_time_high <= self._half_cycle_max))
         time_low_valid  = ((total_time_low  >= self._half_cycle_min) & (total_time_low  <= self._half_cycle_max))
-        m.d.comb += self.present.eq(time_high_valid & time_low_valid)
+        m.d.comb += self.present.eq(time_high_valid & time_low_valid & ~rx_valid)
 
         return m
 

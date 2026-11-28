@@ -1466,6 +1466,12 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
             serdes.tx_gpio_en       .eq(lfps_generator.tx_gpio_en),
             serdes.tx_gpio          .eq(lfps_generator.tx_gpio),
             lfps_detector.rx_gpio   .eq(serdes.rx_gpio),
+
+            # Data toggles the low-speed input too, enough to pass for LFPS. A Warm Reset sent in U0
+            # could then be missed, and the line going idle 80-120ms after data started would look
+            # like one. RX ready rises only once the receiver has gone a while without a coding
+            # error, and falls on the first one; LFPS decodes as nothing but coding errors.
+            lfps_detector.rx_valid  .eq(serdes.rx_ready),
         ]
 
 
