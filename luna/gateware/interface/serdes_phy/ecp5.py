@@ -724,11 +724,18 @@ class ECP5SerDesResetSequencer(Elaboratable):
 
 
 class ECP5SerDes(Elaboratable):
-    """ Abstraction layer for working with the ECP5 SerDes. """
+    """ Abstraction layer for working with the ECP5 SerDes.
+
+    ``channel`` is 0 or 1; or ``(0, 1)`` for both channels of the DCU, one active at a time as
+    selected by ``lane``: e.g. a USB-C receptacle wired with one channel per plug orientation and no
+    multiplexer. ``tx_pads`` and ``rx_pads`` are then pairs, indexed by channel. Both channels are
+    configured alike, and the PHY logic (reset sequencer, SCI, data path) serves the active one; the
+    inactive channel's TX is held in electrical idle. ``lane`` may only change with the PHY in reset.
+    """
 
     def __init__(self, pll_config, tx_pads, rx_pads, dual=0, channel=0):
         assert dual    in [0, 1]
-        assert channel in [0, 1]
+        assert channel in [0, 1, (0, 1)]
 
         self._pll           = pll_config
         self._tx_pads       = tx_pads
@@ -746,6 +753,9 @@ class ECP5SerDes(Elaboratable):
 
         # Interface clock.
         self.pclk           = Signal()
+
+        # Active channel, for channel=(0, 1).
+        self.lane           = Signal()
 
         # Reset sequencing.
         self.reset          = Signal()
@@ -783,6 +793,11 @@ class ECP5SerDes(Elaboratable):
 
     def elaborate(self, platform):
         m = Module()
+
+        # With both channels, these pads are placeholders: _map_channels wires each channel to its own.
+        both_channels = self._channel == (0, 1)
+        tx_pads = self._tx_pads[0] if both_channels else self._tx_pads
+        rx_pads = self._rx_pads[0] if both_channels else self._rx_pads
 
 
         # Internal signals.
@@ -945,8 +960,8 @@ class ECP5SerDes(Elaboratable):
             i_CHX_FFC_LANE_RX_RST   = reset.rx_pcs_reset | rx_ctc_urun | rx_ctc_orun,
 
             # CHX RX — input
-            i_CHX_HDINP             = self._rx_pads.p,
-            i_CHX_HDINN             = self._rx_pads.n,
+            i_CHX_HDINP             = rx_pads.p,
+            i_CHX_HDINN             = rx_pads.n,
 
             p_CHX_LDR_RX2CORE_SEL   = "0b1",            # Enables low-speed out-of-band input.
             o_CHX_LDR_RX2CORE       = self.rx_gpio,
@@ -1086,8 +1101,8 @@ class ECP5SerDes(Elaboratable):
             i_CHX_FFC_LANE_TX_RST   = reset.tx_pcs_reset,
 
             # CHX TX — output
-            o_CHX_HDOUTP            = self._tx_pads.p,
-            o_CHX_HDOUTN            = self._tx_pads.n,
+            o_CHX_HDOUTP            = tx_pads.p,
+            o_CHX_HDOUTN            = tx_pads.n,
 
             p_CHX_LDR_CORE2TX_SEL   = "0b0",            # Uses CORE2TX_EN to enable out-of-band output.
             i_CHX_LDR_CORE2TX       = dcu_tx_gpio,
@@ -1154,12 +1169,16 @@ class ECP5SerDes(Elaboratable):
 
         # Translate the 'CHX' string to the correct channel name in each of our SerDes parameters,
         # and create our SerDes instance.
-        serdes_params = {k.replace("CHX", f"CH{self._channel}"):v for (k,v) in serdes_params.items()}
+        if both_channels:
+            serdes_params = self._map_channels(m, serdes_params)
+        else:
+            serdes_params = {k.replace("CHX", f"CH{self._channel}"):v for (k,v) in serdes_params.items()}
         m.submodules.serdes = serdes = Instance("DCUA", **serdes_params)
 
         # Bind our SerDes to the correct location inside the FPGA.
         serdes.attrs["LOC"] = "DCU{}".format(self._dual)
-        serdes.attrs["CHAN"] = "CH{}".format(self._channel)
+        if not both_channels:
+            serdes.attrs["CHAN"] = "CH{}".format(self._channel)
 
         # The DCU sits at the die edge, and its TX inputs have a setup time of about 1ns: at 250MHz,
         # logic into or out of it doesn't meet timing. Register the TX data and TX controls into it
@@ -1229,6 +1248,55 @@ class ECP5SerDes(Elaboratable):
         return m
 
 
+    def _map_channels(self, m, params):
+        """ Map the CHX ports and parameters of a single channel onto both channels of the DCU, with
+        ``self.lane`` the active one (see ECP5SerDes). """
+        lane    = self.lane
+        f_clks  = [Signal(name=f"tx_clk_full_ch{ch}") for ch in (0, 1)]
+        mapped  = {}
+        for key, value in params.items():
+            if "_CHX_" not in key:
+                mapped[key] = value
+                continue
+            kind, port = key.split("_CHX_")
+            names = [f"{kind}_CH{ch}_{port}" for ch in (0, 1)]
+
+            if kind == "p":                                     # configured alike
+                for name in names:
+                    mapped[name] = value
+
+            elif kind == "i":
+                for ch, name in enumerate(names):
+                    if port in ("HDINP", "HDINN"):
+                        pads = self._rx_pads[ch]
+                        mapped[name] = pads.p if port == "HDINP" else pads.n
+                    elif port == "FF_EBRD_CLK":                 # each CTC FIFO: its own full rate clock
+                        mapped[name] = f_clks[ch]
+                    elif port in ("SCIEN", "SCISEL", "FFC_LDR_CORE2TX_EN"):
+                        mapped[name] = value & (lane == ch)     # SCI and LFPS: active channel only
+                    elif port == "FFC_EI_EN":
+                        mapped[name] = value | (lane != ch)     # inactive TX: electrical idle
+                    else:                                       # same for both, incl. the PCLK based
+                        mapped[name] = value                    # FIFO clocks (one TX PLL: same rate)
+
+            else:
+                if port in ("HDOUTP", "HDOUTN"):
+                    for ch, name in enumerate(names):
+                        pads = self._tx_pads[ch]
+                        mapped[name] = pads.p if port == "HDOUTP" else pads.n
+                elif port == "FF_TX_PCLK":                      # channel 0 clocks the fabric side
+                    mapped[names[0]] = value
+                elif port == "FF_TX_F_CLK":
+                    for ch, name in enumerate(names):
+                        mapped[name] = f_clks[ch]
+                else:                                           # status and RX data: the active one
+                    outputs = [Signal(len(value), name=f"{port.lower()}_ch{ch}") for ch in (0, 1)]
+                    for ch, name in enumerate(names):
+                        mapped[name] = outputs[ch]
+                    m.d.comb += value.eq(Mux(lane, outputs[1], outputs[0]))
+        return mapped
+
+
 class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
     """ Wrapper around the core ECP5 SerDes that adapts it to the PIPE interface.
 
@@ -1267,8 +1335,12 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
     power_present :
         This output is not implemented. External logic may drive it if necessary.
 
-    Besides the PIPE signals, this PHY has:
+    ``channel=(0, 1)`` uses both channels of the DCU, one at a time: ``tx_pads`` and ``rx_pads`` are
+    then pairs, indexed by channel. Besides the PIPE signals, this PHY has:
 
+    lane : Signal(), input
+        With ``channel=(0, 1)``, the active channel. It may only change while the PHY is in reset
+        (see ECP5SerDes).
     tx_polarity : Signal(), input
         If asserted, the transmitter inverts its serial data: for a board with its TX pair swapped,
         say. A USB 3 receiver detects and corrects an inverted lane itself, so this is only needed
@@ -1296,6 +1368,7 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
         self._dual                    = dual
         self._refclk_frequency        = refclk_frequency
 
+        self.lane                     = Signal()
         self.tx_polarity              = Signal()
 
         self.debug_tx_pll_locked      = Signal()
@@ -1359,6 +1432,7 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
 
         m.d.comb += [
             serdes.reset            .eq(self.reset),
+            serdes.lane             .eq(self.lane),
             self.pclk               .eq(serdes.pclk),
 
             serdes.tx_deemph        .eq(self.tx_deemph),
