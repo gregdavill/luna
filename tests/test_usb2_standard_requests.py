@@ -12,6 +12,7 @@ from luna.gateware.test.contrib    import usb_packet
 from luna.gateware.usb.usb2        import USBPacketID
 from luna.gateware.usb.usb2.device import USBDevice
 from luna.gateware.usb.usb2.endpoints.stream import USBStreamInEndpoint, USBStreamOutEndpoint
+from luna.gateware.usb.usb2.endpoints.status import USBSignalInEndpoint
 
 from usb_protocol.emitters         import DeviceDescriptorCollection
 from usb_protocol.types            import USBStandardRequests
@@ -21,8 +22,10 @@ GET_INTERFACE, SET_INTERFACE           = 10, 11
 ENDPOINT_HALT, DEVICE_REMOTE_WAKEUP    = 0, 1
 
 EP_IN, EP_OUT   = 0x81, 0x02
+EP_STATUS       = 0x84
 MAX_PACKET_SIZE = 8
 IN_BYTE         = 0x5A
+STATUS_BYTE     = 0xA5
 
 
 class USB2StandardRequestTest(USBDeviceTest):
@@ -41,6 +44,7 @@ class USB2StandardRequestTest(USBDeviceTest):
         yield self.in_ep.stream.valid.eq(1)
         yield self.in_ep.stream.payload.eq(IN_BYTE)
         yield self.out_ep.stream.ready.eq(0)
+        yield self.status_ep.signal.eq(STATUS_BYTE)
 
 
     def provision_dut(self, dut):
@@ -54,7 +58,7 @@ class USB2StandardRequestTest(USBDeviceTest):
         with descriptors.ConfigurationDescriptor() as c:
             with c.InterfaceDescriptor() as i:
                 i.bInterfaceNumber = 0
-                for address in (EP_IN, EP_OUT):
+                for address in (EP_IN, EP_OUT, EP_STATUS):
                     with i.EndpointDescriptor() as e:
                         e.bEndpointAddress = address
                         e.wMaxPacketSize   = MAX_PACKET_SIZE
@@ -63,8 +67,10 @@ class USB2StandardRequestTest(USBDeviceTest):
 
         self.in_ep  = USBStreamInEndpoint(endpoint_number=EP_IN & 0x7F, max_packet_size=MAX_PACKET_SIZE)
         self.out_ep = USBStreamOutEndpoint(endpoint_number=EP_OUT, max_packet_size=MAX_PACKET_SIZE)
+        self.status_ep = USBSignalInEndpoint(width=8, endpoint_number=EP_STATUS & 0x7F)
         dut.add_endpoint(self.in_ep)
         dut.add_endpoint(self.out_ep)
+        dut.add_endpoint(self.status_ep)
 
 
     #
@@ -249,3 +255,26 @@ class USB2StandardRequestTest(USBDeviceTest):
         yield from self.no_data_request(1, SET_INTERFACE, 0, 0)
         self.assertEqual((yield from self.out_transaction(9, endpoint=2, data_pid=DATA0)), ACK)
         self.assertEqual((yield from self.read_out_data()), [9])
+
+
+    @usb_domain_test_case
+    def test_status_endpoint_halt(self):
+        DATA0, STALL = USBPacketID.DATA0, USBPacketID.STALL
+        endpoint = EP_STATUS & 0x7F
+        yield from self.configure()
+
+        pid, data = yield from self.in_transaction(endpoint=endpoint, data_pid=DATA0)
+        self.assertEqual(data, [STATUS_BYTE])
+
+        # Halted: STALL; cleared: the toggle back to DATA0.
+        yield from self.no_data_request(2, SET_FEATURE, ENDPOINT_HALT, EP_STATUS)
+        pid, data = yield from self.in_transaction(endpoint=endpoint)
+        self.assertEqual((pid, data), (STALL, None))
+        yield from self.no_data_request(2, CLEAR_FEATURE, ENDPOINT_HALT, EP_STATUS)
+        pid, data = yield from self.in_transaction(endpoint=endpoint, data_pid=DATA0)
+
+        # SetConfiguration and SetInterface reset the toggle too.
+        yield from self.set_configuration(1)
+        pid, data = yield from self.in_transaction(endpoint=endpoint, data_pid=DATA0)
+        yield from self.no_data_request(1, SET_INTERFACE, 0, 0)
+        pid, data = yield from self.in_transaction(endpoint=endpoint, data_pid=DATA0)

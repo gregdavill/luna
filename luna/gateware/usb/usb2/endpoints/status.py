@@ -113,8 +113,15 @@ class USBSignalInEndpoint(Elaboratable):
         targeting_endpoint       = endpoint_number_matches & tokenizer.is_in
         packet_requested         = targeting_endpoint & tokenizer.ready_for_response
 
-        # While halted, we STALL every IN token [USB2.0: 9.4.5].
-        halted = self.interface.endpoint_halted_in[self._endpoint_number * 2 + 1]
+        # Our halt and data toggle reset state, from the control endpoint. While halted, we STALL
+        # every IN token [USB2.0: 9.4.5]; ClearFeature(ENDPOINT_HALT) also resets the toggle.
+        clear_endpoint_halt = \
+            self.interface.clear_endpoint_halt_in.enable & \
+            self.interface.clear_endpoint_halt_in.direction & \
+            (self.interface.clear_endpoint_halt_in.number == self._endpoint_number)
+        state_bit    = self._endpoint_number * 2 + 1
+        halted       = self.interface.endpoint_halted_in[state_bit]
+        toggle_reset = clear_endpoint_halt | self.interface.endpoint_toggle_reset_in[state_bit]
 
 
         with m.FSM(domain="usb"):
@@ -187,6 +194,10 @@ class USBSignalInEndpoint(Elaboratable):
                     # ... retransmit it, starting from the beginning.
                     m.d.usb += bytes_transmitted.eq(0),
                     m.next = "TRANSMIT_RESPONSE"
+
+        # (After the FSM: this wins over its toggling.)
+        with m.If(toggle_reset):
+            m.d.usb += self.interface.tx_pid_toggle[0].eq(0)
 
         return m
 
