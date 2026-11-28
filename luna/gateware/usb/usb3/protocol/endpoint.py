@@ -243,18 +243,26 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
         #
         # Multiplex each of our handshake-out interfaces.
         #
-        for interface in self._interfaces:
-            any_generate_signal_asserted = (
-                interface.handshakes_out.send_ack   |
-                interface.handshakes_out.send_stall |
-                interface.handshakes_out.send_nrdy  |
-                interface.handshakes_out.send_erdy
-            )
-
-            # If the given interface is trying to send an handshake, connect it up
-            # to our shared interface.
-            with m.If(any_generate_signal_asserted):
-                m.d.comb += shared.handshakes_out.connect(interface.handshakes_out)
+        # Endpoints can hold a request until its `done`, which comes once the link layer takes the
+        # TP. The interface whose request is forwarded (the latest added wins) keeps the generator
+        # until then, and only it sees `done`. (That can't come in the cycle a request is first
+        # forwarded, so it isn't routed then: 125MHz timing.)
+        handshake_owner = Signal(len(self._interfaces))  # One-hot; zero when none.
+        with m.If(handshake_owner == 0):
+            conditional = m.If
+            for index, interface in reversed(list(enumerate(self._interfaces))):
+                handshakes_out = interface.handshakes_out
+                with conditional(handshakes_out.send_ack | handshakes_out.send_stall |
+                                 handshakes_out.send_nrdy | handshakes_out.send_erdy):
+                    m.d.comb += shared.handshakes_out.connect(handshakes_out, exclude={'ready', 'done'})
+                    m.d.ss   += handshake_owner.eq(1 << index)
+                conditional = m.Elif
+        with m.Else():
+            for index, interface in enumerate(self._interfaces):
+                with m.If(handshake_owner[index]):
+                    m.d.comb += shared.handshakes_out.connect(interface.handshakes_out)
+            with m.If(shared.handshakes_out.done):
+                m.d.ss += handshake_owner.eq(0)
 
 
         #

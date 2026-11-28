@@ -353,6 +353,8 @@ class SuperSpeedRequestHandlerMultiplexer(Elaboratable):
         #
         # Multiplex each of our handshake-out interfaces.
         #
+        # Request handlers send one-cycle strobes and don't wait for `done`, so unlike the endpoint
+        # multiplexer, no handler needs to hold the generator.
         for interface in self._interfaces:
             any_generate_signal_asserted = (
                 interface.handshakes_out.send_ack   |
