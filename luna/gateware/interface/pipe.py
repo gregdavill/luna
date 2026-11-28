@@ -202,15 +202,34 @@ class AsyncPIPEInterface(PIPEInterface, Elaboratable):
     The ``pclk`` signal is driven by the clock of this domain.
 
     This gateware does not currently support asynchronous signaling in the deepest PHY power state.
+
+    Parameters
+    ----------
+    phy: PIPEInterface
+        The PHY whose signals are transferred.
+    width: int
+        The MAC's data bus width, in symbols: a multiple of the PHY's.
+    domain: str
+        The MAC's clock domain.
+    fifo: class
+        The clock domain crossing FIFO used for each data bus. Any FIFO class will do that takes
+        ``width``, ``depth``, ``w_domain`` and ``r_domain`` arguments, and has ``w_data``, ``w_en``,
+        ``r_data`` and ``r_en`` ports, as Amaranth's do.
+    fifo_depth: int
+        The depth of each FIFO. The data buses have no flow control: each FIFO is written and read
+        once per word, ignoring its flags, so its depth has to cover the latency of its flags on
+        both sides. A FIFO whose flags are registers needs to be deeper.
     """
 
-    def __init__(self, phy, *, width, domain="ss"):
+    def __init__(self, phy, *, width, domain="ss", fifo=AsyncFIFOBuffered, fifo_depth=4):
         if width < phy.width:
             raise ValueError(f"Async PIPE interface cannot adapt PHY data bus width {phy.width} "
                              f"to MAC data bus width {width}")
         super().__init__(width=width)
         self.phy            = phy
         self._domain        = domain
+        self._fifo          = fifo
+        self._fifo_depth    = fifo_depth
 
 
     def elaborate(self, platform):
@@ -279,9 +298,9 @@ class AsyncPIPEInterface(PIPEInterface, Elaboratable):
         # TxOnesZeros replaces all symbols on the transmit data bus.
         m.d.comb += phy.tx_ones_zeros  .eq(geared_tx_ones_zeros)
 
-        m.submodules.tx_fifo = tx_fifo = AsyncFIFOBuffered(
+        m.submodules.tx_fifo = tx_fifo = self._fifo(
             width=len(mac_tx_bus_signals),
-            depth=4,
+            depth=self._fifo_depth,
             w_domain="sync",
             r_domain="phy"
         )
@@ -349,9 +368,9 @@ class AsyncPIPEInterface(PIPEInterface, Elaboratable):
         with m.If(Cat(geared_phy_status).any()):
             m.d.comb += self.phy_status     .eq(1)
 
-        m.submodules.rx_fifo = rx_fifo = AsyncFIFOBuffered(
+        m.submodules.rx_fifo = rx_fifo = self._fifo(
             width=len(mac_rx_bus_signals),
-            depth=4,
+            depth=self._fifo_depth,
             w_domain="phy",
             r_domain="sync"
         )
