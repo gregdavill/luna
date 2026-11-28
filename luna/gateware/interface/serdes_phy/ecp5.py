@@ -876,6 +876,10 @@ class ECP5SerDes(Elaboratable):
                  2: "0b010",
                  1: "0b000"}[1],                # DIV/1
             p_D_BITCLK_LOCAL_EN     = "0b1",    # Use clock from local PLL
+            # Enable the local TX gearbox (sync) clock. Without it, DCU1 CH1's TX clocks never
+            # started on an LFE5UM5G-85F: FF_TX_PCLK and FF_TX_H_CLK stayed low with the TX PLL
+            # locked and every reset released. DCU1 CH0 and DCU0 CH1 ran without it.
+            p_D_SYNC_LOCAL_EN       = "0b1",
 
             # DCU — clock multiplier unit
             # begin undocumented (Clarity Designer values for 5 Gbps PCIe used)
