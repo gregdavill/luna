@@ -42,9 +42,13 @@ class Host:
     def __init__(self, ctx, dut):
         self.ctx, self.dut = ctx, dut
         self.sequence_resets = 0     # OR of the sequence-reset strobes seen
+        self.addresses       = []    # addresses applied by SET_ADDRESS
 
     async def tick(self):
-        self.sequence_resets |= self.ctx.get(self.dut.interface.endpoint_sequence_reset)
+        iface = self.dut.interface
+        self.sequence_resets |= self.ctx.get(iface.endpoint_sequence_reset)
+        if self.ctx.get(iface.address_changed):
+            self.addresses.append(self.ctx.get(iface.new_address))
         await self.ctx.tick("ss")
 
     async def request(self, recipient, request, value=0, index=0, length=0, data_in=False):
@@ -239,7 +243,62 @@ class StandardRequestHandlerTest(unittest.TestCase):
                 await host.tick()
             await self.send_setup(host, ctx, dut, R.GET_DESCRIPTOR, 0x0303, 255)
             await self.assert_silent(host, ctx, dut)
+
+            # The next request is this handler's again.
+            self.assertEqual(await host.get_status(DEVICE), 0)
         run(test, skiplist=[self.string_3])
+
+    def test_setup_restarts_a_request(self):
+        # The host gives up on a GET_DESCRIPTOR after its SETUP, and sets the address.
+        async def test(host, ctx, dut):
+            await self.send_setup(host, ctx, dut, R.GET_DESCRIPTOR, 0x0100, 18)
+            for _ in range(4):
+                await host.tick()
+            self.assertEqual((await host.request(DEVICE, R.SET_ADDRESS, 5))[0], "ACK")
+            self.assertEqual(host.addresses, [5])
+        run(test)
+
+    async def take_words(self, host, ctx, dut, count):
+        """ Starts a data stage a few cycles after the SETUP, and takes only its first ``count``
+        words. """
+        iface = dut.interface
+        for _ in range(3):
+            await host.tick()
+        ctx.set(iface.data_requested, 1)
+        await host.tick()
+        ctx.set(iface.data_requested, 0)
+        for _ in range(10):
+            if ctx.get(iface.tx.valid) and count:
+                ctx.set(iface.tx.ready, 1)
+                count -= 1
+            else:
+                ctx.set(iface.tx.ready, 0)
+            await host.tick()
+        ctx.set(iface.tx.ready, 0)
+
+    def test_setup_abandons_a_descriptor(self):
+        # The host gives up on a configuration descriptor two words in; a device descriptor read
+        # next starts at its own first byte.
+        async def test(host, ctx, dut):
+            await self.send_setup(host, ctx, dut, R.GET_DESCRIPTOR, 0x0200, 255)
+            await self.take_words(host, ctx, dut, 2)
+            result, data = await host.request(DEVICE, R.GET_DESCRIPTOR, 0x0100, 0, 18, data_in=True)
+            self.assertEqual((result, data), ("ACK", bytes([18, 1, 0x20, 0x03])))
+        run(test)
+
+    def test_setup_abandons_a_status_word(self):
+        # The host gives up on a GET_STATUS without taking its word. The next GET_STATUS offers
+        # nothing before its data stage.
+        async def test(host, ctx, dut):
+            iface = dut.interface
+            await self.send_setup(host, ctx, dut, R.GET_STATUS, 0, 2)
+            await self.take_words(host, ctx, dut, 0)
+            await self.send_setup(host, ctx, dut, R.GET_STATUS, 0, 2)
+            for _ in range(4):
+                self.assertFalse(ctx.get(iface.tx.valid))
+                await host.tick()
+            self.assertEqual(await host.get_status(DEVICE), 0)
+        run(test)
 
 
 if __name__ == "__main__":
