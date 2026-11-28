@@ -1254,6 +1254,13 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
         These inputs are not implemented.
     power_present :
         This output is not implemented. External logic may drive it if necessary.
+
+    Besides the PIPE signals, this PHY has:
+
+    tx_polarity : Signal(), input
+        If asserted, the transmitter inverts its serial data: for a board with its TX pair swapped,
+        say. A USB 3 receiver detects and corrects an inverted lane itself, so this is only needed
+        with a link partner that doesn't. This signal is asynchronous.
     """
 
     def __init__(self, *, tx_pads, rx_pads, channel=0, dual=0, refclk_frequency):
@@ -1264,6 +1271,8 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
         self._channel                 = channel
         self._dual                    = dual
         self._refclk_frequency        = refclk_frequency
+
+        self.tx_polarity              = Signal()
 
 
     def elaborate(self, platform):
@@ -1308,6 +1317,9 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
         #
         # PIPE interface signaling.
         #
+        tx_polarity = Signal()
+        m.submodules += FFSynchronizer(self.tx_polarity, tx_polarity, o_domain="pipe")
+
         m.d.comb += [
             serdes.reset            .eq(self.reset),
             self.pclk               .eq(serdes.pclk),
@@ -1316,6 +1328,7 @@ class ECP5SerDesPIPE(PIPEInterface, Elaboratable):
             serdes.tx_elec_idle     .eq(self.tx_elec_idle),
             serdes.tx_ones_zeros    .eq(self.tx_ones_zeros),
             serdes.rx_polarity      .eq(self.rx_polarity),
+            serdes.tx_polarity      .eq(tx_polarity),
             serdes.rx_termination   .eq(self.rx_termination),
             lfps_generator.generate .eq(self.tx_detrx_lpbk & self.tx_elec_idle),
 
