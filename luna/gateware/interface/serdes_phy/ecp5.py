@@ -794,6 +794,13 @@ class ECP5SerDes(Elaboratable):
         rx_align    = Signal()
         rx_bus      = Signal(24)
 
+        # The DCU's data and TX control ports, with registers between them and the signals above.
+        dcu_tx_bus     = Signal(24)
+        dcu_tx_ei_en   = Signal()
+        dcu_tx_gpio    = Signal()
+        dcu_tx_gpio_en = Signal()
+        dcu_rx_bus     = Signal(24)
+
 
         #
         # Clocking / reset control.
@@ -1055,7 +1062,7 @@ class ECP5SerDes(Elaboratable):
             o_CHX_FFS_CC_OVERRUN    = rx_ctc_orun,
 
             # CHX RX — data
-            **{"o_CHX_FF_RX_D_%d" % n: rx_bus[n] for n in range(len(rx_bus))},
+            **{"o_CHX_FF_RX_D_%d" % n: dcu_rx_bus[n] for n in range(len(dcu_rx_bus))},
 
             # CHX transmit -------------------------------------------------------------------------
             # CHX TX — power management
@@ -1071,8 +1078,8 @@ class ECP5SerDes(Elaboratable):
             o_CHX_HDOUTN            = self._tx_pads.n,
 
             p_CHX_LDR_CORE2TX_SEL   = "0b0",            # Uses CORE2TX_EN to enable out-of-band output.
-            i_CHX_LDR_CORE2TX       = self.tx_gpio,
-            i_CHX_FFC_LDR_CORE2TX_EN= self.tx_gpio_en,
+            i_CHX_LDR_CORE2TX       = dcu_tx_gpio,
+            i_CHX_FFC_LDR_CORE2TX_EN= dcu_tx_gpio_en,
 
             p_CHX_RTERM_TX          = {
                 "5k-ohms":        "0d0",
@@ -1117,9 +1124,9 @@ class ECP5SerDes(Elaboratable):
             i_CHX_FF_TXI_CLK        = tx_clk_half,
 
             # CHX TX — data
-            **{"i_CHX_FF_TX_D_%d" % n: tx_bus[n] for n in range(len(tx_bus))},
+            **{"i_CHX_FF_TX_D_%d" % n: dcu_tx_bus[n] for n in range(len(dcu_tx_bus))},
 
-            i_CHX_FFC_EI_EN         = self.tx_elec_idle & ~self.tx_gpio_en,
+            i_CHX_FFC_EI_EN         = dcu_tx_ei_en,
 
             # SCI interface ------------------------------------------------------------------------
             **{"i_D_SCIWDATA%d" % n: sci.sci_wdata[n] for n in range(8)},
@@ -1141,6 +1148,18 @@ class ECP5SerDes(Elaboratable):
         # Bind our SerDes to the correct location inside the FPGA.
         serdes.attrs["LOC"] = "DCU{}".format(self._dual)
         serdes.attrs["CHAN"] = "CH{}".format(self._channel)
+
+        # The DCU sits at the die edge, and its TX inputs have a setup time of about 1ns: at 250MHz,
+        # logic into or out of it doesn't meet timing. Register the TX data and TX controls into it
+        # (electrical idle, and the LDR output that sends LFPS) together, so they stay aligned, and
+        # the RX data out of it.
+        m.d.pipe += [
+            dcu_tx_bus      .eq(tx_bus),
+            dcu_tx_ei_en    .eq(self.tx_elec_idle & ~self.tx_gpio_en),
+            dcu_tx_gpio     .eq(self.tx_gpio),
+            dcu_tx_gpio_en  .eq(self.tx_gpio_en),
+            rx_bus          .eq(dcu_rx_bus),
+        ]
 
         # SerDes decodes invalid 10b symbols to 0xEE with control bit set, which is not a part
         # of the 8b10b encoding space. We use it to drive the comma aligner and reset sequencer.
