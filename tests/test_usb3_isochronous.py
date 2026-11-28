@@ -9,7 +9,8 @@
   sequence number, LPF on the interval's last, the data continuous across intervals, and a
   zero-length packet with LPF when there's no data; no handshakes;
 - isochronous OUT: packets delivered without handshakes, a corrupted one dropped;
-- interrupt IN (a stream endpoint with an interrupt descriptor): as bulk.
+- interrupt IN (a stream endpoint with an interrupt descriptor): as bulk;
+- isochronous and interrupt IN both waiting for the data transmitter.
 
 The isochronous IN endpoint is also tested alone, clocked by `ss` only.
 """
@@ -261,6 +262,26 @@ class IsochronousCosimTest(unittest.TestCase):
             # (The counter's words, contiguous; what was buffered before SET_CONFIGURATION is dropped.)
             words = struct.unpack(f"<{INT_MPS // 4}I", dp["data"])
             self.assertTrue(list(words) == list(range(words[0], words[0] + len(words))) and words[0] >= 0x10000)
+
+        run(script)
+
+    def test_isochronous_and_interrupt_in_together(self):
+        async def script(host, ctx, top, result):
+            for _ in range(2 * ISO_MPS // 4 + 50):             # (the buffers fill)
+                await ctx.tick("ss")
+            # Both endpoints wait for the transmitter while the first isochronous packet goes out.
+            await host.send_tp(ctx, ACKHeaderPacket, subtype=ACK, endpoint_number=ISO_IN, direction=1,
+                data_sequence=0, number_of_packets=ISO_PACKETS)
+            await host.send_tp(ctx, ACKHeaderPacket, subtype=ACK, endpoint_number=INT_IN, direction=1,
+                data_sequence=0, number_of_packets=1)
+            packets = [await host.wait_dp(ctx) for _ in range(3)]
+            self.assertEqual(sorted((p["endpoint"], p["sequence"], len(p["data"])) for p in packets),
+                [(ISO_IN, 0, ISO_MPS), (ISO_IN, 1, ISO_MPS), (INT_IN, 0, INT_MPS)])
+            for endpoint in (ISO_IN, INT_IN):
+                data  = b"".join(p["data"] for p in packets if p["endpoint"] == endpoint)
+                words = struct.unpack(f"<{len(data) // 4}I", data)
+                self.assertEqual(list(words), list(range(words[0], words[0] + len(words))), endpoint)
+            await host.quiet(ctx)
 
         run(script)
 

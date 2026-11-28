@@ -95,23 +95,28 @@ class SuperSpeedIsochronousStreamInEndpoint(Elaboratable):
         word = Signal(range(WORDS + 1))
         with m.FSM(domain="ss"):
 
-            # IDLE -- between packets: take a new request, or send the next packet once the data
-            # transmitter is idle.
+            # IDLE -- between packets: take a new request, or send the next packet once we're
+            # granted the data transmitter.
             with m.State("IDLE"):
                 with m.If(request_pending):
                     m.d.ss += [pending.eq(request_nump), sequence.eq(request_seq), request_pending.eq(0)]
-                with m.Elif((pending != 0) & interface.tx_idle):
-                    with m.If(packet_ready):
+                with m.Elif(pending != 0):
+                    m.d.comb += interface.tx_request.eq(1)
+                    with m.If(interface.tx_idle & packet_ready):
                         m.d.ss += word.eq(0)
                         m.next = "SEND_PACKET"
-                    with m.Else():
-                        # Nothing to send: a zero-length packet, the interval's last.
-                        m.d.comb += [
-                            interface.tx_zlp           .eq(1),
-                            interface.tx_length        .eq(0),
-                            interface.tx_end_of_burst  .eq(1),
-                        ]
-                        m.d.ss   += [pending.eq(0), self.zlps_sent.eq(self.zlps_sent + 1)]
+                    with m.Elif(interface.tx_idle):
+                        m.next = "SEND_ZLP"
+
+            # SEND_ZLP -- nothing to send: a zero-length packet, the interval's last.
+            with m.State("SEND_ZLP"):
+                m.d.comb += [
+                    interface.tx_zlp           .eq(1),
+                    interface.tx_length        .eq(0),
+                    interface.tx_end_of_burst  .eq(1),
+                ]
+                m.d.ss   += [pending.eq(0), self.zlps_sent.eq(self.zlps_sent + 1)]
+                m.next = "IDLE"
 
             # SEND_PACKET -- a full packet, straight from the buffer (all of it is there).
             with m.State("SEND_PACKET"):

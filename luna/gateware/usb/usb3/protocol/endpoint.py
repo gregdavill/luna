@@ -81,7 +81,10 @@ class SuperSpeedEndpointInterface:
         self.tx_sequence_number    = Signal(5)
         self.tx_direction          = Signal(init=1)
         self.tx_end_of_burst       = Signal()  # From the endpoint: EOB of the data packet header.
-        self.tx_idle               = Signal()  # To the endpoint: transmitter ready for a new packet.
+        # Transmitter arbitration: an endpoint that drives `tx_request` (it would start a packet or
+        # ZLP now) starts one exactly when `tx_idle` is high too.
+        self.tx_request            = Signal()  # From the endpoint.
+        self.tx_idle               = Signal()  # To the endpoint: the transmitter is free for it.
 
         # Handshaking / transaction packet exchange.
         self.handshakes_out        = HandshakeGeneratorInterface()
@@ -136,8 +139,8 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
     def add_interface(self, interface: SuperSpeedEndpointInterface):
         """ Adds a EndpointInterface to the multiplexer.
 
-        Arbitration is not performed; it's expected only one endpoint will be
-        driving the transmit lines at a time.
+        Later interfaces take priority. The transmitter is arbitrated between endpoints that drive
+        ``tx_request``; others are expected to transmit only when no other endpoint is.
         """
         self._interfaces.append(interface)
 
@@ -215,7 +218,6 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
                 interface.ep_reset               .eq(ep_reset),
                 interface.ep_halted              .eq(ep_halted),
                 interface.ep_sequence_reset      .eq(ep_sequence_reset),
-                interface.tx_idle                .eq(shared.tx_idle),
                 interface.active_config          .eq(shared.active_config),
                 interface.active_address         .eq(shared.active_address)
             ]
@@ -223,21 +225,55 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
         #
         # Multiplex each of our transmit interfaces.
         #
-        for interface in self._interfaces:
+        # An endpoint owns the transmitter for a whole packet, as the transmitter ends one when its
+        # stream's `valid` drops. The highest-priority requester is granted it (`tx_idle`), and owns
+        # it until the transmitter has left idle and returned. Requests and starts are registered,
+        # keeping the endpoints off each other's paths and off ours (125MHz timing). Endpoints that
+        # don't request it (the control endpoint's data stage) take it while it has no owner, and
+        # hold off grants.
+        tx_requests = Signal(len(self._interfaces))
+        tx_started  = Signal(len(self._interfaces))  # One-hot: the endpoint that started last cycle.
+        tx_owner    = Signal(len(self._interfaces))  # One-hot, while `tx_busy`.
+        tx_busy     = Signal()
+        tx_left     = Signal()                       # The transmitter has left idle since the start.
+        m.d.ss += tx_requests.eq(Cat(interface.tx_request for interface in self._interfaces))
 
-            # If the transmit interface is valid, connect it up to our endpoint.
-            # The latest assignment will win; so we can treat these all as a parallel 'if's
-            # and still get an appropriate priority encoder.
-            with m.If(interface.tx.valid.any() | interface.tx_zlp):
-                m.d.comb += [
-                    shared.tx                  .stream_eq(interface.tx),
-                    shared.tx_zlp              .eq(interface.tx_zlp),
-                    shared.tx_direction        .eq(interface.tx_direction),
-                    shared.tx_endpoint_number  .eq(interface.tx_endpoint_number),
-                    shared.tx_sequence_number  .eq(interface.tx_sequence_number),
-                    shared.tx_length           .eq(interface.tx_length),
-                    shared.tx_end_of_burst     .eq(interface.tx_end_of_burst),
-                ]
+        tx_released = tx_busy & tx_left & shared.tx_idle
+        tx_free     = shared.tx_idle & (~tx_busy | tx_released) & ~tx_started.any() & \
+            ~Cat(interface.tx.valid.any() for interface in self._interfaces).any()
+        for index, interface in enumerate(self._interfaces):
+            m.d.comb += interface.tx_idle.eq(tx_free & tx_requests[index] & ~tx_requests[index + 1:].any())
+            m.d.ss   += tx_started[index].eq(interface.tx_idle & interface.tx_request)
+        with m.If(tx_started.any()):
+            m.d.ss += [tx_busy.eq(1), tx_left.eq(0), tx_owner.eq(tx_started)]
+        with m.Elif(tx_released):
+            m.d.ss += tx_busy.eq(0)
+        with m.Elif(~shared.tx_idle):
+            m.d.ss += tx_left.eq(1)
+
+        def connect_tx(interface):
+            m.d.comb += [
+                shared.tx                  .stream_eq(interface.tx),
+                shared.tx_zlp              .eq(interface.tx_zlp),
+                shared.tx_direction        .eq(interface.tx_direction),
+                shared.tx_endpoint_number  .eq(interface.tx_endpoint_number),
+                shared.tx_sequence_number  .eq(interface.tx_sequence_number),
+                shared.tx_length           .eq(interface.tx_length),
+                shared.tx_end_of_burst     .eq(interface.tx_end_of_burst),
+            ]
+
+        # Only the selected interface sees `ready`.
+        tx_selected = Mux(tx_busy, tx_owner, tx_started)
+        with m.If(tx_busy | tx_started.any()):
+            for index, interface in enumerate(self._interfaces):
+                with m.If(tx_selected[index]):
+                    connect_tx(interface)
+        with m.Else():
+            conditional = m.If
+            for interface in reversed(self._interfaces):
+                with conditional(interface.tx.valid.any() | interface.tx_zlp):
+                    connect_tx(interface)
+                conditional = m.Elif
 
 
         #

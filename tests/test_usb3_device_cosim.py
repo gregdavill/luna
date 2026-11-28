@@ -159,6 +159,9 @@ class Host:
                     current = None
             if out_valid:
                 self.out.append(out_word)
+            # As DataPacketTransmitter: not idle from the cycle after a packet's first word (or a
+            # ZLP) until the cycle after its stream's `valid` drops.
+            ctx.set(link.data_sink_idle, not (dv or zlp))
 
     # --- sending -----------------------------------------------------------------------------
 

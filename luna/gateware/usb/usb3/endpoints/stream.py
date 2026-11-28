@@ -297,8 +297,10 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
             interface.tx_end_of_burst     .eq(0),
         ]
 
-        can_start = (interface.tx_idle & (available != 0) & in_window & ~flow_controlled &
-            ~nrdy_pending & ~stall_pending & ~halted & ~(ack_received & ack_in_range) & ~reset)
+        # Kept short, for the transmitter arbitration (125MHz timing): a packet available, and no ACK
+        # for us this cycle (it may move send_seq).
+        can_start = ((fill_seq != send_seq) & in_window & ~flow_controlled &
+            ~nrdy_pending & ~stall_pending & ~halted & ~ack_received & ~reset)
 
         #
         # Debug.
@@ -331,11 +333,14 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
 
         with m.FSM(domain="ss"):
 
-            # IDLE -- waiting for a packet we're allowed to send. Keep the first word of the next
-            # packet addressed, so it's available when we start.
+            # IDLE -- waiting for a packet we're allowed to send, and for the transmitter. Keep the
+            # first word of the next packet addressed, so it's available when we start.
             with m.State("IDLE"):
-                m.d.comb += read_port.addr.eq(Cat(C(0, WORD_BITS), slot(send_seq)))
-                with m.If(can_start):
+                m.d.comb += [
+                    read_port.addr        .eq(Cat(C(0, WORD_BITS), slot(send_seq))),
+                    interface.tx_request  .eq(can_start),
+                ]
+                with m.If(can_start & interface.tx_idle):
                     m.d.comb += start_packet.eq(1)
                     m.d.ss += [
                         cur_seq   .eq(send_seq),
