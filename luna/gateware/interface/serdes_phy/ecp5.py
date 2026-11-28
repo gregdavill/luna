@@ -1029,10 +1029,14 @@ class ECP5SerDes(Elaboratable):
             p_CHX_UDF_COMMA_B       = "0x283",   # 0b1010_000011, K28.5 RD+ 10b code
 
             # CHX RX — clock tolerance compensation
-            # Due to spread spectrum modulation, the USB 3 word clock is, on average, 2.5% slower
-            # than the base 5 GHz line rate. Since the USB soft logic always runs at a fraction of
-            # the base line rate, SKP ordered sets only need to be removed, and RX FIFO underrun
-            # can be handled using clock enables alone.
+            # The CTC FIFO is written on the recovered clock, read on ours, and adjusted only at SKP
+            # ordered sets, which come between packets: below the low water mark a SKP is inserted,
+            # above the high one a SKP is removed. A SuperSpeed host transmits with down-spread SSC
+            # (0 to -5000 ppm), so its clock is up to ~5600 ppm slower than ours but at most ~600 ppm
+            # faster. Across a 1024-byte data packet the FIFO then drains by up to ~6 symbols and
+            # fills by under one, so keep it near full: 10/13 leaves at least 10 symbols to drain and
+            # 3 to fill. With 4/12 it sat near 4 and underran inside long packets, and the lane reset
+            # on underrun (below) then corrupted them.
             p_CHX_CTC_BYPASS        = "0b0",    # enable CTC FIFO
             p_CHX_MIN_IPG_CNT       = "0b00",   # minimum interpacket gap of 1X (multiplied by match length)
             p_CHX_MATCH_2_ENABLE    = "0b1",    # enable  2 character skip matching (using characters 3..4)
@@ -1041,8 +1045,8 @@ class ECP5SerDes(Elaboratable):
             p_CHX_CC_MATCH_2        = "0x13c",   # K28.1 1+8b code
             p_CHX_CC_MATCH_3        = "0x13c",   # K28.1 1+8b code
             p_CHX_CC_MATCH_4        = "0x13c",   # K28.1 1+8b code
-            p_D_LOW_MARK            = "0d4",    # CTC FIFO low  water mark (mean=8)
-            p_D_HIGH_MARK           = "0d12",   # CTC FIFO high water mark (mean=8)
+            p_D_LOW_MARK            = "0d10",   # CTC FIFO low  water mark
+            p_D_HIGH_MARK           = "0d13",   # CTC FIFO high water mark
 
             # The CTC FIFO underrun and overrun flags are 'sticky'; once the condition occurs, the flag
             # remains set until the RX PCS is reset. This affects the PIPE RxStatus output as well; to
