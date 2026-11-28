@@ -594,6 +594,7 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
         stall_pending   = Signal()
         flow_controlled = Signal()          # NRDY or NumP = 0 sent: ERDY due once there's room.
         consumed        = Signal()          # From the delivery path: read_pos advances.
+        delivering      = Signal()          # From the delivery path: a packet is being delivered.
 
         REQ_ACK, REQ_NRDY, REQ_ERDY, REQ_STALL = range(4)
         request_kind  = Signal(2)
@@ -667,9 +668,10 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
                 expected_seq.eq(0), ack_seq.eq(0),
                 retry_pending.eq(0), nrdy_pending.eq(0), stall_pending.eq(0), flow_controlled.eq(0),
             ]
-            # A configuration change also empties the buffer.
+            # A configuration change also empties the buffer, but for a packet being delivered:
+            # that one can't be cut short, and its slot stays in use until it ends.
             with m.If(interface.ep_reset):
-                m.d.ss += write_pos.eq(0)
+                m.d.ss += write_pos.eq(read_pos + delivering)
         with m.Else():
             with m.If(accepted):
                 m.d.ss += [
@@ -694,9 +696,7 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
         word_idx  = Signal(range(WORDS + 1))
         m.d.comb += cur_words.eq((cur_len + 3) >> 2)
 
-        with m.If(interface.ep_reset):
-            m.d.ss += read_pos.eq(0)
-        with m.Elif(consumed):
+        with m.If(consumed):
             m.d.ss += read_pos.eq(read_pos + 1)
 
         with m.FSM(domain="ss"):
@@ -710,6 +710,7 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
                         m.next = "DELIVER"
 
             with m.State("DELIVER"):
+                m.d.comb += delivering.eq(1)
                 advance = ~out_stream.valid.any() | out_stream.ready
                 m.d.comb += read_port.addr.eq(Cat(word_idx[:WORD_BITS], slot(read_pos)))
                 with m.If(advance):

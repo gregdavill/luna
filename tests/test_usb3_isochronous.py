@@ -293,6 +293,19 @@ class IsochronousInEndpointTest(unittest.TestCase):
         packets = run_iso_in(dut, lambda ctx, cycle: ack(ctx, dut, cycle == 100, nump=2), cycles=200)
         self.assertEqual(packets, [(0, 0, list(range(16))), (1, 1, list(range(16, 32)))])
 
+    def test_endpoint_reset_mid_packet(self):
+        # An endpoint reset (SetConfiguration) while a packet goes out: the packet ends whole, the
+        # rest of the request is dropped, and the next request is served as usual.
+        dut = SuperSpeedIsochronousStreamInEndpoint(endpoint_number=ISO_IN, max_packet_size=64,
+            packets_per_interval=4)
+
+        def action(ctx, cycle):
+            ack(ctx, dut, cycle in (100, 300), nump=3 if cycle == 100 else 1)
+            ctx.set(dut.interface.ep_reset, cycle == 110)
+
+        packets = run_iso_in(dut, action, cycles=400)
+        self.assertEqual(packets, [(0, 0, list(range(16))), (0, 0, list(range(16, 32)))])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -133,9 +133,10 @@ class SuperSpeedIsochronousStreamInEndpoint(Elaboratable):
                             out_stream.valid    .eq(0b1111),
                         ]
                     with m.Else():
+                        # (`pending` is 0 if an endpoint reset came during the packet.)
                         m.d.ss += [
                             out_stream.valid   .eq(0),
-                            pending            .eq(Mux(last_of_interval, 0, pending - 1)),
+                            pending            .eq(Mux(last_of_interval | (pending == 0), 0, pending - 1)),
                             sequence           .eq(sequence + 1),
                             self.packets_sent  .eq(self.packets_sent + 1),
                         ]

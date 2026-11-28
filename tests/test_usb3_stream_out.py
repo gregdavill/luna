@@ -331,6 +331,26 @@ class SuperSpeedStreamOutEndpointTest(unittest.TestCase):
         self.assertEqual(delivered_words(result), expected_words(lengths), "packets lost or reordered")
         check_handshakes(result["handshakes"], 4)
 
+    def test_configuration_change_while_delivering(self):
+        # SetConfiguration (an endpoint reset) while a packet is being delivered, the consumer
+        # stalled: that packet is still delivered whole, the rest of the buffer is dropped, and
+        # the host restarts from sequence 0.
+        lengths = [MPS] * 12
+
+        def reset(ctx, bench, host):
+            ctx.set(bench.ep.interface.ep_reset, 1)
+            host.clear_halt()
+
+        def reset_end(ctx, bench, host):
+            ctx.set(bench.ep.interface.ep_reset, 0)
+
+        result, host = run(lengths, max_burst=2, stall_until=10000, cycles=40000,
+            actions={6000: reset, 6001: reset_end})
+        self.assertGreater(host.seq_base, 1, "no packet was dropped")
+        kept = [0] + list(range(host.seq_base, len(lengths)))
+        self.assertEqual(delivered_words(result), [word for i in kept for word in words_of(i, MPS)])
+        check_handshakes(result["handshakes"], 2)
+
     def test_max_burst_8_random_consumer(self):
         lengths = [MPS] * 50 + [100]
         result, host = run(lengths, max_burst=8, consumer_ready=0.7, cycles=60000)
