@@ -256,7 +256,7 @@ class InterpacketTimerInterface(wiring.PureInterface):
 # Gateware.
 #
 
-class USBTokenDetector(Elaboratable):
+class USBTokenDetector(wiring.Component):
     """ Gateware that parses token packets and generates relevant events.
 
     Attributes
@@ -268,7 +268,7 @@ class USBTokenDetector(Elaboratable):
     address: Signal(7), input -or- output
         If :parameter:``filter_by_address`` is true, this is an input that filters our event detector so
         it only reports tokens directed at a given address.
-        If ``filter_by_address`` is false, this is an output that contains the address of the most
+        If ``filter_by_address`` is false, this input is unused; the address of the most
         recent token.
 
 
@@ -283,18 +283,17 @@ class USBTokenDetector(Elaboratable):
     SOF_PID      = 0b0101
     TOKEN_SUFFIX =   0b01
 
+    interface: Out(TokenDetectorInterface.Signature())
+    speed:     In(2)
+    address:   In(7)
+
     def __init__(self, *, utmi, filter_by_address=True, domain_clock=60e6, fs_only=False):
         self.utmi = utmi
         self.filter_by_address = filter_by_address
         self._domain_clock = domain_clock
         self._fs_only = fs_only
 
-        #
-        # I/O port
-        #
-        self.interface = TokenDetectorInterface()
-        self.speed     = Signal(2)
-        self.address   = Signal(7)
+        super().__init__()
 
 
     @staticmethod
@@ -473,7 +472,7 @@ class USBTokenDetector(Elaboratable):
 
 
 
-class USBHandshakeDetector(Elaboratable):
+class USBHandshakeDetector(wiring.Component):
     """ Gateware that detects handshake packets.
 
     Attributes
@@ -492,13 +491,12 @@ class USBHandshakeDetector(Elaboratable):
     STALL_PID = 0b1110
     NYET_PID  = 0b0110
 
+    detected: Out(HandshakeExchangeInterface.Signature())
+
     def __init__(self, *, utmi):
         self.utmi = utmi
 
-        #
-        # I/O port
-        #
-        self.detected = HandshakeExchangeInterface(is_detector=True)
+        super().__init__()
 
 
     def elaborate(self, platform):
@@ -574,7 +572,7 @@ class USBHandshakeDetector(Elaboratable):
 
 
 
-class USBDataPacketCRC(Elaboratable):
+class USBDataPacketCRC(wiring.Component):
     """ Gateware that computes a running CRC-16.
 
     By default, this module has no connections to the modules that use it.
@@ -608,18 +606,18 @@ class USBDataPacketCRC(Elaboratable):
         # This list is populated dynamically by calling .add_interface().
         self._interfaces    = []
 
-        #
-        # I/O port
-        #
-        self.clear = Signal()
+        super().__init__({
+            "clear":    In(1),
 
-        self.rx_data  = Signal(8)
-        self.rx_valid = Signal()
+            "rx_data":  In(8),
+            "rx_valid": In(1),
 
-        self.tx_data  = Signal(8)
-        self.tx_valid = Signal()
+            "tx_data":  In(8),
+            "tx_valid": In(1),
 
-        self.crc   = Signal(16, init=initial_value)
+            # (Unused: each added interface carries the CRC.)
+            "crc":      Out(16, init=initial_value),
+        })
 
 
     def add_interface(self, interface : DataCRCInterface):
@@ -699,7 +697,7 @@ class USBDataPacketCRC(Elaboratable):
         return m
 
 
-class USBDataPacketReceiver(Elaboratable):
+class USBDataPacketReceiver(wiring.Component):
     """ Gateware that converts received USB data packets into a data-stream packets.
 
     It's important to note that packet payloads are mostly directly carried over from UTMI.
@@ -742,7 +740,8 @@ class USBDataPacketReceiver(Elaboratable):
         The maximum packet (payload) size to be deserialized, in bytes.
 
     standalone: bool
-        Debug value. If True, a submodule CRC generator will be created.
+        Debug value. If True, a submodule CRC generator and interpacket timer will be created;
+        :attr:``data_crc`` and :attr:``timer`` are then internal, rather than ports.
     speed: USBSpeed
         USBSpeed signal or constant that specifies our speed in standalone mode.
     """
@@ -755,19 +754,25 @@ class USBDataPacketReceiver(Elaboratable):
         self.standalone  = standalone
         self.speed       = speed
 
-        #
-        # I/O port
-        #
-        self.data_crc           = DataCRCInterface()
-        self.timer              = InterpacketTimerInterface()
-        self.stream             = USBOutStreamInterface()
+        super().__init__({
+            **({} if standalone else {
+                "data_crc":       In(DataCRCInterface.Signature()),
+                "timer":          In(InterpacketTimerInterface.Signature()),
+            }),
+            "stream":             Out(USBOutStreamInterface.Signature()),
 
-        self.active_pid         = Signal(4)
+            "active_pid":         Out(4),
 
-        self.packet_complete    = Signal()
-        self.ready_for_response = Signal()
-        self.crc_mismatch       = Signal()
-        self.packet_id          = Signal(4)
+            "packet_complete":    Out(1),
+            "ready_for_response": Out(1),
+            "crc_mismatch":       Out(1),
+            "packet_id":          Out(4),
+        })
+
+        # In standalone mode, our CRC generator and timer are our own.
+        if standalone:
+            self.data_crc = DataCRCInterface()
+            self.timer    = InterpacketTimerInterface()
 
 
     def elaborate(self, platform):
@@ -958,7 +963,7 @@ class USBDataPacketReceiver(Elaboratable):
 
 
 
-class USBDataPacketDeserializer(Elaboratable):
+class USBDataPacketDeserializer(wiring.Component):
     """ Gateware that captures USB data packet contents and parallelizes them.
 
     Attributes
@@ -983,7 +988,8 @@ class USBDataPacketDeserializer(Elaboratable):
     max_packet_size: int
         The maximum packet (payload) size to be deserialized, in bytes.
     create_crc_generator: bool
-        If True, a submodule CRC generator will be created. Excellent for testing.
+        If True, a submodule CRC generator will be created (and :attr:``data_crc`` is internal,
+        rather than a port). Excellent for testing.
     """
 
     _DATA_SUFFIX = 0b11
@@ -994,16 +1000,19 @@ class USBDataPacketDeserializer(Elaboratable):
         self._max_packet_size     = max_packet_size
         self.create_crc_generator = create_crc_generator
 
-        #
-        # I/O port
-        #
-        self.data_crc    = DataCRCInterface()
+        super().__init__({
+            **({} if create_crc_generator else {"data_crc": In(DataCRCInterface.Signature())}),
 
-        self.new_packet  = Signal()
+            "new_packet":  Out(1),
 
-        self.packet_id   = Signal(4)
-        self.packet      = Array(Signal(8, name=f"packet_{i}") for i in range(max_packet_size))
-        self.length      = Signal(range(0, max_packet_size + 1))
+            "packet_id":   Out(4),
+            "packet":      Out(8).array(max_packet_size),
+            "length":      Out(range(0, max_packet_size + 1)),
+        })
+
+        # With its own CRC generator, our CRC interface is our own.
+        if create_crc_generator:
+            self.data_crc = DataCRCInterface()
 
 
     def elaborate(self, platform):
@@ -1120,7 +1129,7 @@ class USBDataPacketDeserializer(Elaboratable):
         return m
 
 
-class USBDataPacketGenerator(Elaboratable):
+class USBDataPacketGenerator(wiring.Component):
     """ Module that converts a FIFO-style stream into a USB data packet.
 
     Handles steps such as PID generation and CRC-16 injection.
@@ -1146,21 +1155,25 @@ class USBDataPacketGenerator(Elaboratable):
     Parameters
     ----------
     standalone: bool
-        If True, this unit will include its internal CRC generator. Perfect for unit testing or debugging.
+        If True, this unit will include its internal CRC generator (and :attr:``crc`` is internal,
+        rather than a port). Perfect for unit testing or debugging.
     """
 
     def __init__(self, standalone=False):
 
         self.standalone = standalone
 
-        #
-        # I/O port
-        #
-        self.data_pid     = Signal(2)
+        super().__init__({
+            "data_pid": In(2),
+            **({} if standalone else {"crc": In(DataCRCInterface.Signature())}),
 
-        self.crc          = DataCRCInterface()
-        self.stream       = USBInStreamInterface()
-        self.tx           = UTMITransmitInterface()
+            "stream":   In(USBInStreamInterface.Signature()),
+            "tx":       Out(UTMITransmitInterface.Signature()),
+        })
+
+        # In standalone mode, our CRC generator is our own.
+        if standalone:
+            self.crc = DataCRCInterface()
 
 
     def elaborate(self, platform):
@@ -1296,7 +1309,7 @@ class USBDataPacketGenerator(Elaboratable):
 
 
 
-class USBHandshakeGenerator(Elaboratable):
+class USBHandshakeGenerator(wiring.Component):
     """ Module that generates handshake packets, on request.
 
     Attributes:
@@ -1318,16 +1331,11 @@ class USBHandshakeGenerator(Elaboratable):
     _PACKET_NAK   = 0b01011010
     _PACKET_STALL = 0b00011110
 
-    def __init__(self):
+    issue_ack:   In(1)
+    issue_nak:   In(1)
+    issue_stall: In(1)
 
-        #
-        # I/O port
-        #
-        self.issue_ack    = Signal()
-        self.issue_nak    = Signal()
-        self.issue_stall  = Signal()
-
-        self.tx           = UTMITransmitInterface()
+    tx:          Out(UTMITransmitInterface.Signature())
 
 
     def elaborate(self, platform):
@@ -1368,7 +1376,7 @@ class USBHandshakeGenerator(Elaboratable):
         return m
 
 
-class USBInterpacketTimer(Elaboratable):
+class USBInterpacketTimer(wiring.Component):
     """ Module that tracks inter-packet timings, enforcing spec-mandated packet gaps.
 
     Ports other than :attr:`speed` are added dynamically via :method:add_interface`.
@@ -1402,6 +1410,8 @@ class USBInterpacketTimer(Elaboratable):
     _FS_TX_TO_RX_TIMEOUT = {60e6:  80, 12e6: 16}
     _LS_TX_TO_RX_TIMEOUT = {60e6: 640}
 
+
+    speed: In(2)
 
     def __init__(self, domain_clock=60e6, fs_only=False):
         self._fs_only = fs_only
@@ -1439,10 +1449,7 @@ class USBInterpacketTimer(Elaboratable):
         # List of interfaces to users of this module.
         self._interfaces               = []
 
-        #
-        # I/O port
-        #
-        self.speed = Signal(2)
+        super().__init__()
 
 
     def add_interface(self, interface: InterpacketTimerInterface):

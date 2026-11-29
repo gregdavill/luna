@@ -203,7 +203,7 @@ class USBSetupDecoder(Elaboratable):
         m.submodules.data_handler = data_handler = \
             USBDataPacketDeserializer(utmi=self.utmi, max_packet_size=8, create_crc_generator=self.standalone)
         if not self.standalone:
-            connect(m, self.data_crc, flipped(data_handler.data_crc))
+            connect(m, self.data_crc, data_handler.data_crc)
 
         # Instruct our interpacket timer to begin counting when we complete receiving
         # our setup packet. This will allow us to track interpacket delays.
