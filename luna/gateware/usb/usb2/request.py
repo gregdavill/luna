@@ -10,6 +10,7 @@ import functools
 import operator
 
 from amaranth            import Signal, Module, Elaboratable, Cat
+from amaranth.lib.wiring import connect, flipped
 from ...utils.coding import Encoder
 from amaranth.lib.data   import Struct
 
@@ -188,7 +189,7 @@ class USBSetupDecoder(Elaboratable):
 
             # Create our tokenizer...
             m.submodules.tokenizer = tokenizer = USBTokenDetector(utmi=self.utmi)
-            m.d.comb += tokenizer.interface.connect(self.tokenizer)
+            connect(m, tokenizer.interface, flipped(self.tokenizer))
 
             # ... and our timer.
             m.submodules.timer = timer = USBInterpacketTimer()
@@ -201,7 +202,7 @@ class USBSetupDecoder(Elaboratable):
         # contents of the setup data packets.
         m.submodules.data_handler = data_handler = \
             USBDataPacketDeserializer(utmi=self.utmi, max_packet_size=8, create_crc_generator=self.standalone)
-        m.d.comb += self.data_crc.connect(data_handler.data_crc)
+        connect(m, self.data_crc, flipped(data_handler.data_crc))
 
         # Instruct our interpacket timer to begin counting when we complete receiving
         # our setup packet. This will allow us to track interpacket delays.
@@ -382,13 +383,13 @@ class USBRequestHandlerMultiplexer(Elaboratable):
         # Pass through signals being routed -to- our pre-mux interfaces.
         #
         for interface in [*self._interfaces, self._fallback]:
+            connect(m, shared.tokenizer,     flipped(interface.tokenizer))
+            connect(m, shared.handshakes_in, flipped(interface.handshakes_in))
             m.d.comb += [
                 interface.setup                  .eq(shared.setup),
-                shared.tokenizer                 .connect(interface.tokenizer),
 
                 interface.data_requested         .eq(shared.data_requested),
                 interface.status_requested       .eq(shared.status_requested),
-                shared.handshakes_in             .connect(interface.handshakes_in),
                 interface.active_config          .eq(shared.active_config),
                 interface.speed                  .eq(shared.speed),
 
@@ -402,12 +403,11 @@ class USBRequestHandlerMultiplexer(Elaboratable):
         #
 
         def _connect_interface_outputs(interface):
+            connect(m, interface.handshakes_out, flipped(shared.handshakes_out))
             m.d.comb += [
                 shared.tx                 .stream_eq(interface.tx),
 
                 shared.tx_data_pid        .eq(interface.tx_data_pid),
-
-                shared.handshakes_out     .eq(interface.handshakes_out),
 
                 shared.address_changed    .eq(interface.address_changed),
                 shared.new_address        .eq(interface.new_address),

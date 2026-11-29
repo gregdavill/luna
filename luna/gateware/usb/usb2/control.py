@@ -6,6 +6,7 @@
 """ Low-level USB transciever gateware -- control transfer components. """
 
 from amaranth              import Signal, Module, Elaboratable
+from amaranth.lib.wiring import connect, flipped
 from usb_protocol.emitters import DeviceDescriptorCollection
 from usb_protocol.types    import USBRequestType
 
@@ -122,7 +123,7 @@ class USBControlEndpoint(Elaboratable):
 
             # ... and our tokenizer.
             m.submodules.token_detector = tokenizer = USBTokenDetector(utmi=self.utmi)
-            m.d.comb += tokenizer.interface.connect(interface.tokenizer)
+            connect(m, tokenizer.interface, flipped(interface.tokenizer))
 
 
         #
@@ -131,9 +132,9 @@ class USBControlEndpoint(Elaboratable):
 
         # Create our SETUP packet decoder.
         m.submodules.setup_decoder = setup_decoder = USBSetupDecoder(utmi=self.utmi)
+        connect(m, interface.data_crc,  flipped(setup_decoder.data_crc))
+        connect(m, interface.tokenizer, flipped(setup_decoder.tokenizer))
         m.d.comb += [
-            interface.data_crc   .connect(setup_decoder.data_crc),
-            interface.tokenizer  .connect(setup_decoder.tokenizer),
             setup_decoder.speed  .eq(interface.speed),
 
             # And attach our timer interface to both our local users and
@@ -165,15 +166,15 @@ class USBControlEndpoint(Elaboratable):
 
 
         # ... and hook it up.
+        connect(m, interface.tokenizer,     flipped(request_handler.tokenizer))
+        connect(m, interface.handshakes_in, flipped(request_handler.handshakes_in))
         m.d.comb += [
             request_handler.setup                  .eq(setup_decoder.packet),
-            interface.tokenizer                    .connect(request_handler.tokenizer),
 
             request_handler.tx                     .attach(interface.tx),
             interface.handshakes_out.ack           .eq(setup_decoder.ack | request_handler.handshakes_out.ack),
             interface.handshakes_out.nak           .eq(request_handler.handshakes_out.nak),
             interface.handshakes_out.stall         .eq(request_handler.handshakes_out.stall),
-            interface.handshakes_in                .connect(request_handler.handshakes_in),
 
             interface.address_changed              .eq(request_handler.address_changed),
             interface.new_address                  .eq(request_handler.new_address),

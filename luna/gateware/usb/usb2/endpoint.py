@@ -10,6 +10,7 @@ import functools
 import operator
 
 from amaranth         import Signal, Elaboratable, Module, Cat
+from amaranth.lib.wiring import connect, flipped
 
 from .packet          import DataCRCInterface, InterpacketTimerInterface, TokenDetectorInterface
 from .packet          import HandshakeExchangeInterface
@@ -225,6 +226,10 @@ class USBEndpointMultiplexer(Elaboratable):
         # Pass through signals being routed -to- our pre-mux interfaces.
         #
         for interface in self._interfaces:
+            # Detectors.
+            connect(m, shared.handshakes_in, flipped(interface.handshakes_in))
+            connect(m, shared.tokenizer,     flipped(interface.tokenizer))
+
             m.d.comb += [
 
                 # CRC and timer shared signals interface.
@@ -232,10 +237,6 @@ class USBEndpointMultiplexer(Elaboratable):
                 interface.timer.tx_allowed       .eq(shared.timer.tx_allowed),
                 interface.timer.tx_timeout       .eq(shared.timer.tx_timeout),
                 interface.timer.rx_timeout       .eq(shared.timer.rx_timeout),
-
-                # Detectors.
-                shared.handshakes_in             .connect(interface.handshakes_in),
-                shared.tokenizer                 .connect(interface.tokenizer),
 
                 interface.clear_endpoint_halt_in .eq(shared.clear_endpoint_halt_out),
                 interface.endpoint_halted_in        .eq(shared.endpoint_halted_out),

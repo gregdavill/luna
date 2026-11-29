@@ -11,6 +11,7 @@ connecting streams to USB endpoints.
 """
 
 from amaranth       import Elaboratable, Module, Signal
+from amaranth.lib.wiring import connect, flipped
 
 from ..endpoint     import EndpointInterface
 from ...stream      import StreamInterface, USBOutStreamBoundaryDetector
@@ -118,14 +119,16 @@ class USBStreamInEndpoint(Elaboratable):
             interface.tx                .stream_eq(tx_manager.packet_stream),
             interface.tx_pid_toggle     .eq(tx_manager.data_pid),
 
-            # ... and connect through our token/handshake signals.
-            interface.tokenizer         .connect(tx_manager.tokenizer),
+            # ... and connect through our handshake requests.
             interface.handshakes_out.ack   .eq(tx_manager.handshakes_out.ack),
             interface.handshakes_out.nak   .eq(tx_manager.handshakes_out.nak),
             interface.handshakes_out.stall .eq(tx_manager.handshakes_out.stall | stall_requested),
             interface.handshakes_out.nyet  .eq(tx_manager.handshakes_out.nyet),
-            interface.handshakes_in     .connect(tx_manager.handshakes_in)
         ]
+
+        # ... and our token/handshake signals.
+        connect(m, interface.tokenizer,     flipped(tx_manager.tokenizer))
+        connect(m, interface.handshakes_in, flipped(tx_manager.handshakes_in))
 
         return m
 

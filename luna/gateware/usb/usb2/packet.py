@@ -11,7 +11,9 @@ import operator
 import functools
 
 from amaranth          import Signal, Module, Elaboratable, Cat, Array, Const
-from ...utils.rec      import Record, DIR_FANIN, DIR_FANOUT
+from amaranth.hdl      import ValueLike
+from amaranth.lib      import wiring
+from amaranth.lib.wiring import In, Out
 
 from .                 import USBSpeed, USBPacketID
 from ..stream          import USBInStreamInterface, USBOutStreamInterface
@@ -22,8 +24,11 @@ from ...interface.utmi import UTMITransmitInterface
 #
 
 
-class HandshakeExchangeInterface(Record):
-    """ Record that carries handshakes detected -or- generated between modules.
+class HandshakeExchangeInterface(wiring.PureInterface):
+    """ Interface that carries handshakes detected -or- generated between modules.
+
+    Its signals are strobes, driven by whoever produces the handshakes: the detector of handshakes
+    from the host, or the module requesting that a generator send them.
 
     Attributes
     ----------
@@ -42,25 +47,38 @@ class HandshakeExchangeInterface(Record):
 
     Parameters
     ----------
-    is_detector: bool
-        If true, this will be considered an interface to a detector that identifies handshakes.
-        Otherwise, this will be considered an interface to a generator that accepts handshake requests.
+    is_detector: bool, optional
+        Whether this interface carries handshakes from a detector, or to a generator. Both have
+        the same signature; this only documents the use.
     """
 
-    def __init__(self, *, is_detector):
-        direction = DIR_FANOUT if is_detector else DIR_FANOUT
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`HandshakeExchangeInterface`, from its producer's point of view. """
 
-        super().__init__([
-            ('ack',   1, direction),
-            ('nak',   1, direction),
-            ('stall', 1, direction),
-            ('nyet',  1, direction),
-        ])
+        def __init__(self):
+            super().__init__({
+                "ack":   Out(1),
+                "nak":   Out(1),
+                "stall": Out(1),
+                "nyet":  Out(1),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return HandshakeExchangeInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, is_detector=None, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
 
-class DataCRCInterface(Record):
-    """ Record providing an interface to a USB CRC-16 generator.
+class DataCRCInterface(wiring.PureInterface):
+    """ Interface to a USB CRC-16 generator.
+
+    Directions are given from the CRC generator's point of view.
 
     Attributes
     ----------
@@ -70,15 +88,28 @@ class DataCRCInterface(Record):
         The current CRC-16 value; updated with each sent or received byte.
     """
 
-    def __init__(self):
-        super().__init__([
-            ('start', 1,  DIR_FANIN),
-            ('crc',   16, DIR_FANOUT)
-        ])
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`DataCRCInterface`, from the CRC generator's point of view. """
+
+        def __init__(self):
+            super().__init__({
+                "start": In(1),
+                "crc":   Out(16),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return DataCRCInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
 
 
-class TokenDetectorInterface(Record):
-    """ Record providing an interface to a USB token detector.
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
+
+
+class TokenDetectorInterface(wiring.PureInterface):
+    """ Interface to a USB token detector.
 
     Attributes
     ----------
@@ -110,28 +141,42 @@ class TokenDetectorInterface(Record):
         High iff the current token is a PING.
     """
 
-    def __init__(self):
-        super().__init__([
-            ('pid',                4, DIR_FANOUT),
-            ('address',            7, DIR_FANOUT),
-            ('endpoint',           4, DIR_FANOUT),
-            ('new_token',          1, DIR_FANOUT),
-            ('ready_for_response', 1, DIR_FANOUT),
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`TokenDetectorInterface`, from the detector's point of view. """
 
-            ('frame',             11, DIR_FANOUT),
-            ('new_frame',          1, DIR_FANOUT),
+        def __init__(self):
+            super().__init__({
+                "pid":                Out(4),
+                "address":            Out(7),
+                "endpoint":           Out(4),
+                "new_token":          Out(1),
+                "ready_for_response": Out(1),
 
-            ('is_in',              1, DIR_FANOUT),
-            ('is_out',             1, DIR_FANOUT),
-            ('is_setup',           1, DIR_FANOUT),
-            ('is_ping',            1, DIR_FANOUT),
-        ])
+                "frame":              Out(11),
+                "new_frame":          Out(1),
+
+                "is_in":              Out(1),
+                "is_out":             Out(1),
+                "is_setup":           Out(1),
+                "is_ping":            Out(1),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return TokenDetectorInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
 
 
-class InterpacketTimerInterface(Record):
-    """ Record providing an interface to our interpacket timer.
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
+
+
+class InterpacketTimerInterface(wiring.PureInterface):
+    """ Interface to our interpacket timer.
 
     See [USB2.0: 7.1.18] and the USBInterpacketTimer gateware for more information.
+    Directions are given from the timer's point of view.
 
     Attributes
     ----------
@@ -146,14 +191,27 @@ class InterpacketTimerInterface(Record):
         Strobe that goes high when the receive-after-transmit window has passed.
     """
 
-    def __init__(self):
-        super().__init__([
-            ('start',      1, DIR_FANIN),
+    class Signature(wiring.Signature):
+        """ Signature of an :class:`InterpacketTimerInterface`, from the timer's point of view. """
 
-            ('tx_allowed', 1, DIR_FANOUT),
-            ('tx_timeout', 1, DIR_FANOUT),
-            ('rx_timeout', 1, DIR_FANOUT),
-        ])
+        def __init__(self):
+            super().__init__({
+                "start":      In(1),
+
+                "tx_allowed": Out(1),
+                "tx_timeout": Out(1),
+                "rx_timeout": Out(1),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return InterpacketTimerInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
     def attach(self, *subordinates):
@@ -172,19 +230,19 @@ class InterpacketTimerInterface(Record):
 
         for subordinate in subordinates:
 
-            # If this is an interface, add its start to our list of start conditions,
+            # If it's a signal, connect it directly as a start signal.
+            if isinstance(subordinate, ValueLike):
+                start_conditions.append(subordinate)
+
+            # Otherwise, it's an interface: add its start to our list of start conditions,
             # and propagate our timer outputs to it.
-            if isinstance(subordinate, self.__class__):
+            else:
                 start_conditions.append(subordinate.start)
                 fragments.extend([
                     subordinate.tx_allowed.eq(self.tx_allowed),
                     subordinate.tx_timeout.eq(self.tx_timeout),
                     subordinate.rx_timeout.eq(self.rx_timeout)
                 ])
-
-            # If it's a signal, connect it directly as a start signal.
-            else:
-                start_conditions.append(subordinate)
 
         # Merge all of our start conditions into a single start condition, and
         # then add that to our fragment list.

@@ -13,6 +13,7 @@ import logging
 from luna                      import configure_default_logging
 
 from amaranth                  import Signal, Module, Elaboratable, Const, Array, Mux
+from amaranth.lib.wiring import connect, flipped
 from usb_protocol.emitters     import DeviceDescriptorCollection
 
 from ...interface.ulpi         import UTMITranslator
@@ -311,11 +312,11 @@ class USBDevice(Elaboratable):
         timer.add_interface(endpoint_collection.timer)
         data_crc.add_interface(endpoint_collection.data_crc)
 
-        m.d.comb += [
-            # Low-level hardware interface.
-            token_detector.interface                   .connect(endpoint_collection.tokenizer),
-            handshake_detector.detected                .connect(endpoint_collection.handshakes_in),
+        # Low-level hardware interface.
+        connect(m, token_detector.interface,   flipped(endpoint_collection.tokenizer))
+        connect(m, handshake_detector.detected, flipped(endpoint_collection.handshakes_in))
 
+        m.d.comb += [
             # Device state.
             endpoint_collection.speed                  .eq(self.speed),
             endpoint_collection.active_config          .eq(configuration),
