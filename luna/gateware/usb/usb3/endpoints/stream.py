@@ -286,8 +286,12 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
         cur_seq   = Signal(SEQ_BITS)
         cur_len   = Signal(range(MPS + 1))
         word_idx  = Signal(range(WORDS + 1))
-        cur_words = Signal(range(WORDS + 1))
-        m.d.comb += cur_words.eq((cur_len + 3) >> 2)
+        # The packet's words still to send (word_idx's on), and whether that's none or one: kept in
+        # registers, so the end-of-packet compares aren't between `ready` and the memory's read
+        # address (125MHz timing).
+        words_left = Signal(range(WORDS + 1))
+        no_words   = Signal()
+        one_word   = Signal()
 
         m.d.comb += [
             interface.tx_direction        .eq(USBDirection.IN),
@@ -342,10 +346,14 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
                 ]
                 with m.If(can_start & interface.tx_idle):
                     m.d.comb += start_packet.eq(1)
+                    length = lengths[slot(send_seq)]
                     m.d.ss += [
-                        cur_seq   .eq(send_seq),
-                        cur_len   .eq(lengths[slot(send_seq)]),
-                        word_idx  .eq(0),
+                        cur_seq     .eq(send_seq),
+                        cur_len     .eq(length),
+                        word_idx    .eq(0),
+                        words_left  .eq((length + 3) >> 2),
+                        no_words    .eq(length == 0),
+                        one_word    .eq((length != 0) & (length <= 4)),
                     ]
                     with m.If(lengths[slot(send_seq)] == 0):
                         m.next = "SEND_ZLP"
@@ -363,11 +371,14 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
                 advance = ~out_stream.valid.any() | out_stream.ready
                 m.d.comb += read_port.addr.eq(Cat(word_idx[:WORD_BITS], slot(cur_seq)))
                 with m.If(advance):
-                    with m.If(word_idx != cur_words):
-                        last_word = (word_idx + 1 == cur_words)
+                    with m.If(~no_words):
+                        last_word = one_word
                         m.d.comb += read_port.addr.eq(Cat((word_idx + 1)[:WORD_BITS], slot(cur_seq)))
                         m.d.ss += [
                             word_idx            .eq(word_idx + 1),
+                            words_left          .eq(words_left - 1),
+                            no_words            .eq(one_word),
+                            one_word            .eq(words_left == 2),
                             out_stream.payload  .eq(read_port.data),
                             out_stream.first    .eq(word_idx == 0),
                             out_stream.last     .eq(last_word),
@@ -692,9 +703,13 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
         # Delivery path.
         #
         cur_len   = Signal(range(MPS + 1))
-        cur_words = Signal(range(WORDS + 1))
         word_idx  = Signal(range(WORDS + 1))
-        m.d.comb += cur_words.eq((cur_len + 3) >> 2)
+        # As the IN endpoint's: the packet's words still to deliver, kept with flags for none and
+        # one left, and whether it's short (ends the transfer), so that `ready` meets no compares.
+        words_left = Signal(range(WORDS + 1))
+        no_words   = Signal()
+        one_word   = Signal()
+        short      = Signal()
 
         with m.If(consumed):
             m.d.ss += read_pos.eq(read_pos + 1)
@@ -703,7 +718,15 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
             with m.State("IDLE"):
                 m.d.comb += read_port.addr.eq(Cat(C(0, WORD_BITS), slot(read_pos)))
                 with m.If((occupied != 0) & ~interface.ep_reset):
-                    m.d.ss += [cur_len.eq(lengths[slot(read_pos)]), word_idx.eq(0)]
+                    length = lengths[slot(read_pos)]
+                    m.d.ss += [
+                        cur_len     .eq(length),
+                        word_idx    .eq(0),
+                        words_left  .eq((length + 3) >> 2),
+                        no_words    .eq(length == 0),
+                        one_word    .eq((length != 0) & (length <= 4)),
+                        short       .eq(length != MPS),
+                    ]
                     with m.If(lengths[slot(read_pos)] == 0):
                         m.d.comb += [self.zlp_received.eq(1), consumed.eq(1)]
                     with m.Else():
@@ -714,15 +737,18 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
                 advance = ~out_stream.valid.any() | out_stream.ready
                 m.d.comb += read_port.addr.eq(Cat(word_idx[:WORD_BITS], slot(read_pos)))
                 with m.If(advance):
-                    with m.If(word_idx != cur_words):
-                        last_word = (word_idx + 1 == cur_words)
+                    with m.If(~no_words):
+                        last_word = one_word
                         m.d.comb += read_port.addr.eq(Cat((word_idx + 1)[:WORD_BITS], slot(read_pos)))
                         m.d.ss += [
                             word_idx            .eq(word_idx + 1),
+                            words_left          .eq(words_left - 1),
+                            no_words            .eq(one_word),
+                            one_word            .eq(words_left == 2),
                             out_stream.payload  .eq(read_port.data),
                             out_stream.first    .eq(word_idx == 0),
                             # A short packet ends the transfer.
-                            out_stream.last     .eq(last_word & (cur_len != MPS)),
+                            out_stream.last     .eq(last_word & short),
                             out_stream.valid    .eq(0b1111),
                         ]
                         with m.If(last_word):
