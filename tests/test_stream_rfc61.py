@@ -79,6 +79,63 @@ class AdapterTest(unittest.TestCase):
     def test_superspeed_lanes(self):
         self.run_both_ways(payload_width=32, valid_width=4)
 
+    def run_end(self, *, payload_width, valid_width):
+        """ An `end` transfer, which carries no data, through both adapters. """
+        to_rfc61   = StreamToRFC61(payload_width=payload_width, valid_width=valid_width, end=True)
+        from_rfc61 = RFC61ToStream(payload_width=payload_width, valid_width=valid_width, end=True)
+        m = Module()
+        m.submodules.to_rfc61, m.submodules.from_rfc61 = to_rfc61, from_rfc61
+        connect(m, to_rfc61.source, from_rfc61.sink)
+        sink, middle, source = to_rfc61.sink, to_rfc61.source, from_rfc61.source
+
+        lanes = (1 << valid_width) - 1
+        # On a one-lane LUNA stream an `end` beat is valid; on a multi-lane one, it has no valid lanes.
+        end_valid = 1 if valid_width == 1 else 0
+        steps = [
+            # (sink valid, last, end, source ready)
+            (lanes,     1, 0, 1),
+            (end_valid, 0, 1, 0),
+            (end_valid, 0, 1, 1),
+            (0,         0, 0, 1),
+        ]
+        seen = []
+
+        async def testbench(ctx):
+            for valid, last, end, ready in steps:
+                ctx.set(sink.valid, valid)
+                ctx.set(sink.last, last)
+                ctx.set(sink.end, end)
+                ctx.set(source.ready, ready)
+                await ctx.delay(1e-9)
+                seen.append((ctx.get(middle.valid), ctx.get(middle.p.end), ctx.get(source.valid),
+                             ctx.get(source.end), ctx.get(sink.ready)))
+                await ctx.delay(1e-9)
+
+        sim = Simulator(m)
+        sim.add_testbench(testbench)
+        sim.run()
+
+        for (valid, last, end, ready), (mid_valid, mid_end, out_valid, out_end, in_ready) in zip(steps, seen):
+            self.assertEqual(mid_valid, int(valid != 0 or end))
+            self.assertEqual(out_valid, valid)
+            self.assertEqual(out_end, end)
+            self.assertEqual(in_ready, ready)
+            if mid_valid:
+                self.assertEqual(mid_end, end)
+
+    def test_end_single_lane(self):
+        self.run_end(payload_width=8, valid_width=1)
+
+    def test_end_superspeed_lanes(self):
+        self.run_end(payload_width=32, valid_width=4)
+
+    def test_end_needs_amaranth_streams(self):
+        from luna.gateware.stream.future import stream_port
+        self.assertEqual(stream_port(wiring.Out, stream_api="amaranth", end=True).signature.members["payload"].shape,
+                         Packet(unsigned(8), end=True))
+        with self.assertRaises(ValueError):
+            stream_port(wiring.Out, stream_api="luna", end=True)
+
     def test_connects_to_amaranth_streams(self):
         # An Amaranth component with a plain stream of the same payload shape connects to the adapter.
         class Consumer(wiring.Component):

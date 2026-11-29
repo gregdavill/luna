@@ -62,11 +62,12 @@ class StreamToRFC61(wiring.Component):
     Attributes
     ----------
     sink: StreamInterface, input stream
-        The LUNA stream.
+        The LUNA stream. With ``end``, it has an ``end`` field, and a beat with ``end`` set is a
+        transfer even if none of its lanes is valid.
     source: amaranth.lib.stream.Interface, output stream
-        The same stream, with ``first``, ``last`` and ``data`` in its payload. If ``valid_width`` is
-        more than one, ``valid`` is asserted when any of the sink's lanes is valid, and the lanes that
-        are valid are given by the payload's ``mask``.
+        The same stream, with ``first``, ``last`` and ``data`` in its payload (and ``end``, with
+        ``end``). If ``valid_width`` is more than one, ``valid`` is asserted when any of the sink's
+        lanes is valid, and the lanes that are valid are given by the payload's ``mask``.
 
     Parameters
     ----------
@@ -74,21 +75,29 @@ class StreamToRFC61(wiring.Component):
         The width of the LUNA stream's payload.
     valid_width: int
         The width of the LUNA stream's ``valid`` (its number of byte lanes).
+    end: bool
+        Whether the streams carry an ``end`` flag (see :class:`Packet`).
     """
 
-    def __init__(self, *, payload_width=8, valid_width=1):
+    def __init__(self, *, payload_width=8, valid_width=1, end=False):
         from .        import StreamInterface
         self._lanes = valid_width
+        self._end   = end
         super().__init__({
-            "sink":   In(StreamInterface.Signature(payload_width=payload_width, valid_width=valid_width)),
-            "source": Out(stream.Signature(Packet(unsigned(payload_width),
+            "sink":   In(StreamInterface.Signature(payload_width=payload_width, valid_width=valid_width,
+                                                   extra_fields=[("end", 1)] if end else ())),
+            "source": Out(stream.Signature(Packet(unsigned(payload_width), end=end,
                                                   mask=valid_width if valid_width > 1 else None))),
         })
 
     def elaborate(self, platform):
         m = Module()
+        valid = self.sink.valid.any()
+        if self._end:
+            valid = valid | self.sink.end
+            m.d.comb += self.source.p.end.eq(self.sink.end)
         m.d.comb += [
-            self.source.valid      .eq(self.sink.valid.any()),
+            self.source.valid      .eq(valid),
             self.source.p.first    .eq(self.sink.first),
             self.source.p.last     .eq(self.sink.last),
             self.source.p.data     .eq(self.sink.payload),
@@ -105,11 +114,12 @@ class RFC61ToStream(wiring.Component):
     Attributes
     ----------
     sink: amaranth.lib.stream.Interface, input stream
-        The Amaranth stream; its payload has ``first``, ``last`` and ``data``, and a ``mask`` if
-        ``valid_width`` is more than one.
+        The Amaranth stream; its payload has ``first``, ``last`` and ``data``, a ``mask`` if
+        ``valid_width`` is more than one, and ``end`` with ``end``.
     source: StreamInterface, output stream
         The same stream; if ``valid_width`` is more than one, its ``valid`` is the sink's ``mask``
-        while the sink is valid.
+        while the sink is valid. With ``end``, it has an ``end`` field, set on the sink's ``end``
+        transfers; a beat with ``end`` set is a transfer even if none of its lanes is valid.
 
     Parameters
     ----------
@@ -117,19 +127,25 @@ class RFC61ToStream(wiring.Component):
         The width of the LUNA stream's payload.
     valid_width: int
         The width of the LUNA stream's ``valid`` (its number of byte lanes).
+    end: bool
+        Whether the streams carry an ``end`` flag (see :class:`Packet`).
     """
 
-    def __init__(self, *, payload_width=8, valid_width=1):
+    def __init__(self, *, payload_width=8, valid_width=1, end=False):
         from .        import StreamInterface
         self._lanes = valid_width
+        self._end   = end
         super().__init__({
-            "sink":   In(stream.Signature(Packet(unsigned(payload_width),
+            "sink":   In(stream.Signature(Packet(unsigned(payload_width), end=end,
                                                  mask=valid_width if valid_width > 1 else None))),
-            "source": Out(StreamInterface.Signature(payload_width=payload_width, valid_width=valid_width)),
+            "source": Out(StreamInterface.Signature(payload_width=payload_width, valid_width=valid_width,
+                                                    extra_fields=[("end", 1)] if end else ())),
         })
 
     def elaborate(self, platform):
         m = Module()
+        if self._end:
+            m.d.comb += self.source.end.eq(self.sink.valid & self.sink.p.end)
         if self._lanes > 1:
             m.d.comb += self.source.valid.eq(Mux(self.sink.valid, self.sink.p.mask, 0))
         else:
@@ -150,7 +166,7 @@ class RFC61ToStream(wiring.Component):
 STREAM_APIS = ("luna", "amaranth")
 
 
-def stream_port(flow, *, stream_api="luna", luna_signature=None, payload_width=8, valid_width=1):
+def stream_port(flow, *, stream_api="luna", luna_signature=None, payload_width=8, valid_width=1, end=False):
     """ The signature member for a stream port that is a LUNA stream or an Amaranth stream.
 
     Parameters
@@ -161,23 +177,29 @@ def stream_port(flow, *, stream_api="luna", luna_signature=None, payload_width=8
         "luna" for a LUNA stream (``luna_signature``, by default a :class:`StreamInterface` of
         ``payload_width`` and ``valid_width``); "amaranth" for an ``amaranth.lib.stream`` stream of
         :class:`Packet` payloads, with a lane mask if ``valid_width`` is more than one.
+    end: bool
+        Whether the payload has an ``end`` flag; only for Amaranth streams.
     """
     if stream_api == "luna":
+        if end:
+            raise ValueError("end needs stream_api=\"amaranth\"")
         if luna_signature is None:
             from . import StreamInterface
             luna_signature = StreamInterface.Signature(payload_width=payload_width, valid_width=valid_width)
         return flow(luna_signature)
     elif stream_api == "amaranth":
-        return flow(stream.Signature(Packet(unsigned(payload_width), mask=valid_width if valid_width > 1 else None)))
+        return flow(stream.Signature(Packet(unsigned(payload_width), end=end,
+                                            mask=valid_width if valid_width > 1 else None)))
     raise ValueError(f"stream_api must be one of {STREAM_APIS}, not {stream_api!r}")
 
 
-def luna_stream(m, port, *, stream_api="luna", payload_width=8, valid_width=1, name="stream"):
+def luna_stream(m, port, *, stream_api="luna", payload_width=8, valid_width=1, name="stream", end=False):
     """ The LUNA stream that a component's logic uses for its stream port ``port``.
 
     For a LUNA stream port, that's the port. For an Amaranth stream port, it's a LUNA stream adapted to
     the port (with :class:`RFC61ToStream` for a port into the component, which is a flipped interface,
     or :class:`StreamToRFC61` for one out of it), added to ``m`` as a submodule named after ``name``.
+    With ``end``, the LUNA stream has an ``end`` field for the port's payload's ``end``.
     """
     if stream_api == "luna":
         return port
@@ -185,12 +207,12 @@ def luna_stream(m, port, *, stream_api="luna", payload_width=8, valid_width=1, n
         raise ValueError(f"stream_api must be one of {STREAM_APIS}, not {stream_api!r}")
 
     if isinstance(port, wiring.FlippedInterface):
-        adapter = RFC61ToStream(payload_width=payload_width, valid_width=valid_width)
+        adapter = RFC61ToStream(payload_width=payload_width, valid_width=valid_width, end=end)
         m.submodules[f"{name}_adapter"] = adapter
         wiring.connect(m, wiring.flipped(port), adapter.sink)
         return adapter.source
     else:
-        adapter = StreamToRFC61(payload_width=payload_width, valid_width=valid_width)
+        adapter = StreamToRFC61(payload_width=payload_width, valid_width=valid_width, end=end)
         m.submodules[f"{name}_adapter"] = adapter
         wiring.connect(m, adapter.source, wiring.flipped(port))
         return adapter.sink
