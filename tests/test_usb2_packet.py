@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 from luna.gateware.test           import LunaGatewareTestCase, usb_domain_test_case
 
-from luna.gateware.utils.rec import Record
+from luna.gateware.interface.utmi import UTMIInterface
 from luna.gateware.usb.usb2.packet import USBDataPacketDeserializer, USBDataPacketGenerator, USBDataPacketReceiver
 from luna.gateware.usb.usb2.packet import USBHandshakeDetector, USBHandshakeGenerator
 from luna.gateware.usb.usb2.packet import InterpacketTimerInterface, USBInterpacketTimer, USBTokenDetector
@@ -16,11 +16,7 @@ class USBPacketizerTest(LunaGatewareTestCase):
     USB_CLOCK_FREQUENCY  = 60e6
 
     def instantiate_dut(self, extra_arguments=None):
-        self.utmi = Record([
-            ("rx_data",   8),
-            ("rx_active", 1),
-            ("rx_valid",  1)
-        ])
+        self.utmi = UTMIInterface()
 
         # If we don't have explicit extra arguments, use the base class's.
         if extra_arguments is None:

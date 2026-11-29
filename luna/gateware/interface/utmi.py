@@ -8,8 +8,9 @@
 
 from enum import IntEnum
 
-from amaranth       import Elaboratable, Signal, Module
-from ..utils.rec import Record, DIR_FANIN, DIR_FANOUT
+from amaranth          import Elaboratable, Signal, Module
+from amaranth.lib      import wiring
+from amaranth.lib.wiring import In, Out
 
 from ..utils.bus    import OneHotMultiplexer
 
@@ -34,24 +35,38 @@ class UTMITerminationSelect:
     LS_FS_NORMAL = 1
 
 
-class UTMITransmitInterface(Record):
-    """ Interface present on hardware that transmits onto a UTMI bus. """
+class UTMITransmitInterface(wiring.PureInterface):
+    """ Interface present on hardware that transmits onto a UTMI bus.
 
-    LAYOUT = [
+    Directions are given from the transmitter's point of view.
+    """
 
-        # Indicates when the data on tx_data is valid.
-        ('valid', 1, DIR_FANOUT),
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`UTMITransmitInterface`, from the transmitter's point of view. """
 
-        # The data to be transmitted.
-        ('data',  8, DIR_FANOUT),
+        def __init__(self):
+            super().__init__({
 
-        # Pulsed by the UTMI bus when the given data byte will be accepted
-        # at the next clock edge.
-        ('ready', 1, DIR_FANIN),
-    ]
+                # Indicates when the data on tx_data is valid.
+                "valid": Out(1),
 
-    def __init__(self):
-        super().__init__(self.LAYOUT)
+                # The data to be transmitted.
+                "data":  Out(8),
+
+                # Pulsed by the UTMI bus when the given data byte will be accepted
+                # at the next clock edge.
+                "ready": In(1),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return UTMITransmitInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
     def attach(self, utmi_bus):
@@ -89,38 +104,55 @@ class UTMIInterfaceMultiplexer(OneHotMultiplexer):
 
 
 
-class UTMIInterface(Record):
-    """ UTMI+-standardized interface. Intended mostly as a simulation aid."""
+class UTMIInterface(wiring.PureInterface):
+    """ UTMI+-standardized interface. Intended mostly as a simulation aid.
 
-    def __init__(self):
-        super().__init__([
-            # Core signals.
-            ("rx_data",                     8),
-            ("rx_active",                   1),
-            ("rx_valid",                    1),
+    Directions are given from the transceiver's (PHY's) point of view, as in the UTMI+ specification.
+    """
 
-            ("tx_data",                     8),
-            ("tx_valid",                    1),
-            ("tx_ready",                    1),
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`UTMIInterface`, from the transceiver's point of view. """
 
-            # Control signals.
-            ('xcvr_select',                 2),
-            ('term_select',                 1),
-            ('op_mode',                     2),
-            ('suspend',                     1),
-            ('id_pullup',                   1),
-            ('dm_pulldown',                 1),
-            ('dp_pulldown',                 1),
-            ('chrg_vbus',                   1),
-            ('dischrg_vbus',                1),
-            ('use_external_vbus_indicator', 1),
+        def __init__(self):
+            super().__init__({
 
-            # Event signals.
-            ('line_state',                  2),
-            ('vbus_valid',                  1),
-            ('session_valid',               1),
-            ('session_end',                 1),
-            ('rx_error',                    1),
-            ('host_disconnect',             1),
-            ('id_digital',                  1)
-        ])
+                # Core signals.
+                "rx_data":                     Out(8),
+                "rx_active":                   Out(1),
+                "rx_valid":                    Out(1),
+
+                "tx_data":                     In(8),
+                "tx_valid":                    In(1),
+                "tx_ready":                    Out(1),
+
+                # Control signals.
+                'xcvr_select':                 In(2),
+                'term_select':                 In(1),
+                'op_mode':                     In(2),
+                'suspend':                     In(1),
+                'id_pullup':                   In(1),
+                'dm_pulldown':                 In(1),
+                'dp_pulldown':                 In(1),
+                'chrg_vbus':                   In(1),
+                'dischrg_vbus':                In(1),
+                'use_external_vbus_indicator': In(1),
+
+                # Event signals.
+                'line_state':                  Out(2),
+                'vbus_valid':                  Out(1),
+                'session_valid':               Out(1),
+                'session_end':                 Out(1),
+                'rx_error':                    Out(1),
+                'host_disconnect':             Out(1),
+                'id_digital':                  Out(1),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return UTMIInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
