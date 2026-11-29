@@ -30,10 +30,11 @@ MPS = 1024
 
 
 class _Bench(Elaboratable):
-    def __init__(self, max_burst):
+    def __init__(self, max_burst, **ep_kwargs):
         self.tx  = RawPacketTransmitter()
         self.rx  = DataPacketReceiver()
-        self.ep  = SuperSpeedStreamOutEndpoint(endpoint_number=EP, max_packet_size=MPS, max_burst=max_burst)
+        self.ep  = SuperSpeedStreamOutEndpoint(endpoint_number=EP, max_packet_size=MPS, max_burst=max_burst,
+                                               **ep_kwargs)
         self.dph = DataHeaderPacket()
         self.corrupt = Signal(32)      # XORed into the link's data (a bit error)
 
@@ -118,19 +119,25 @@ def words_of(index, length):
 
 
 def run(lengths, *, max_burst=4, corrupt=(), consumer_ready=1.0, stall_until=0, cycles=40000, seed=5,
-        actions=None):
-    """ `actions`: {cycle: function(ctx, bench, host)} (e.g. control requests' effects). """
-    bench = _Bench(max_burst)
+        actions=None, ep_kwargs=None):
+    """ `actions`: {cycle: function(ctx, bench, host)} (e.g. control requests' effects).
+    `ep_kwargs`: extra endpoint arguments; with `stream_api="amaranth"`, the stream's `end` beats
+    are recorded (in "ends", as the number of words delivered before each), and the stream checked
+    against the Amaranth stream rules (in "rule_violations"). """
+    ep_kwargs = ep_kwargs or {}
+    amaranth = ep_kwargs.get("stream_api") == "amaranth"
+    bench = _Bench(max_burst, **ep_kwargs)
     host = Host(lengths, max_burst, corrupt=corrupt)
     actions = actions or {}
     rng = random.Random(seed)
-    result = {"delivered": [], "lasts": [], "zlps": 0, "handshakes": []}
+    result = {"delivered": [], "lasts": [], "zlps": 0, "handshakes": [], "ends": [], "rule_violations": 0}
 
     async def tb(ctx):
         tx, ep = bench.tx, bench.ep
         out = ep.interface.handshakes_out
         current, words, position, gap = None, [], 0, 0
         hs_busy, hs_fields = 0, None
+        held = None                     # (valid, payload) offered but not taken on the last cycle
         for cycle in range(cycles):
             if cycle in actions:
                 actions[cycle](ctx, bench, host)
@@ -182,7 +189,22 @@ def run(lengths, *, max_burst=4, corrupt=(), consumer_ready=1.0, stall_until=0, 
             # Consumer.
             ready = int(cycle >= stall_until and rng.random() < consumer_ready)
             ctx.set(ep.stream.ready, ready)
-            if ready and ctx.get(ep.stream.valid):
+            if amaranth:
+                p = ep.stream.p
+                offered = (ctx.get(ep.stream.valid), ctx.get(Value.cast(ep.stream.payload)))
+                # Once offered, a transfer is held, unchanged, until it's taken.
+                if held is not None and offered != held:
+                    result["rule_violations"] += 1
+                held = offered if offered[0] and not ready else None
+                if ready and offered[0]:
+                    if ep_kwargs.get("end") and ctx.get(p.end):
+                        assert (ctx.get(p.mask), ctx.get(p.first), ctx.get(p.last)) == (0, 0, 0)
+                        result["ends"].append(len(result["delivered"]))
+                    else:
+                        result["delivered"].append((ctx.get(p.data), ctx.get(p.mask)))
+                        if ctx.get(p.last):
+                            result["lasts"].append(len(result["delivered"]) - 1)
+            elif ready and ctx.get(ep.stream.valid):
                 result["delivered"].append((ctx.get(ep.stream.data), ctx.get(ep.stream.valid)))
                 if ctx.get(ep.stream.last):
                     result["lasts"].append(len(result["delivered"]) - 1)
@@ -304,6 +326,30 @@ class SuperSpeedStreamOutEndpointTest(unittest.TestCase):
         self.assertEqual(result["delivered"][words_first + 2][1], 0b0011)
         self.assertEqual(result["zlps"], 1)
         check_handshakes(result["handshakes"], 2)
+
+    def test_zlp_end_beats(self):
+        # With `end`, each ZLP is an `end` beat on the stream, after the words before it: here,
+        # ending a transfer on a packet boundary, an empty transfer, and the last ZLP.
+        ends = {"stream_api": "amaranth", "end": True}
+        words = MPS // 4
+        lengths = [MPS, 10, 0, MPS, 0, 4, MPS, MPS, 0]
+        for consumer_ready in (1.0, 0.5):
+            with self.subTest(consumer_ready=consumer_ready):
+                result, host = run(lengths, max_burst=2, consumer_ready=consumer_ready, cycles=60000,
+                                   ep_kwargs=ends)
+                self.assertEqual(delivered_words(result), expected_words(lengths))
+                self.assertEqual(result["ends"], [words + 3, 2 * words + 3, 4 * words + 4])
+                self.assertEqual(result["lasts"], [words + 2, 2 * words + 3])
+                self.assertEqual(result["zlps"], 3)
+                self.assertEqual(result["rule_violations"], 0)
+                check_handshakes(result["handshakes"], 2)
+
+    def test_amaranth_stream_without_end(self):
+        # Without `end`, an Amaranth stream carries the same as a LUNA one; ZLPs only pulse.
+        lengths = [MPS, 10, 0, MPS]
+        result, host = run(lengths, max_burst=2, consumer_ready=0.5, ep_kwargs={"stream_api": "amaranth"})
+        self.assertEqual(delivered_words(result), expected_words(lengths))
+        self.assertEqual((result["ends"], result["zlps"], result["rule_violations"]), ([], 1, 0))
 
     def test_halt_stall_then_clear(self):
         # SetFeature(ENDPOINT_HALT) mid-transfer: DPs get a STALL (discarded) [Table 8-29]; after

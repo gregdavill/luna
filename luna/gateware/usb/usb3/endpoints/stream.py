@@ -436,7 +436,10 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
     Attributes
     ----------
     stream: SuperSpeedStreamInterface, output stream
-        The data received from the host.
+        The data received from the host. ``first`` is asserted with the first word of each packet,
+        and ``last`` with the last word of a short packet, which ends a transfer. With ``end``, a
+        zero-length packet (which ends a transfer that ends on a packet boundary, or is a transfer
+        with no data) is also delivered on the stream, in order, as an ``end`` beat.
     zlp_received: Signal(), output
         Strobe: a zero-length packet was received (end of a transfer with no data).
     interface: SuperSpeedEndpointInterface
@@ -454,12 +457,17 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
         Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
         :class:`~luna.gateware.stream.future.Packet` payloads, with a 4-bit ``mask`` of the valid bytes
         in place of the LUNA stream's 4-bit ``valid``.
+    end: bool
+        With ``stream_api="amaranth"``: whether the payload has an ``end`` flag. Each zero-length
+        packet is then delivered as a transfer with ``end`` set and no data (``mask``, ``first``
+        and ``last`` are clear), as well as pulsing :attr:`zlp_received`.
     """
 
     SEQUENCE_NUMBER_BITS = 5
 
-    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1, stream_api="luna"):
+    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1, stream_api="luna", end=False):
         self._stream_api      = stream_api
+        self._end             = end
         if max_burst not in (1, 2, 4, 8, 16):
             raise ValueError(f"max_burst must be 1, 2, 4, 8 or 16, not {max_burst}")
         if max_packet_size % 4:
@@ -471,7 +479,7 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
 
         super().__init__({
             "stream":                stream_port(Out, stream_api=stream_api, luna_signature=SuperSpeedStreamInterface.Signature(),
-                                                 payload_width=32, valid_width=4),
+                                                 payload_width=32, valid_width=4, end=end),
             "zlp_received":          Out(1),
             "interface":             In(SuperSpeedEndpointInterface.Signature()),
         })
@@ -484,7 +492,8 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
         handshakes_out = interface.handshakes_out
         rx             = interface.rx
         header         = interface.rx_header
-        out_stream     = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=32, valid_width=4)
+        out_stream     = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=32, valid_width=4,
+                                     end=self._end)
 
         MPS        = self._max_packet_size
         SLOTS      = self._slots
@@ -744,6 +753,11 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
                     ]
                     with m.If(lengths[slot(read_pos)] == 0):
                         m.d.comb += [self.zlp_received.eq(1), consumed.eq(1)]
+                        if self._end:
+                            # With `end`, the ZLP is also an `end` beat, which carries no data (the
+                            # output register is empty here: the last packet's words were taken).
+                            m.d.ss += [out_stream.end.eq(1), out_stream.first.eq(0), out_stream.last.eq(0)]
+                            m.next = "END"
                     with m.Else():
                         m.next = "DELIVER"
 
@@ -777,6 +791,13 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
                     with m.Else():
                         m.d.ss += out_stream.valid.eq(0)
                         m.d.comb += consumed.eq(1)
+                        m.next = "IDLE"
+
+            if self._end:
+                # END -- an `end` beat is held until it's taken.
+                with m.State("END"):
+                    with m.If(out_stream.ready):
+                        m.d.ss += out_stream.end.eq(0)
                         m.next = "IDLE"
 
         return m

@@ -202,6 +202,11 @@ class EndpointStreamAPITest(unittest.TestCase):
             end=True), "stream", end=True)
         with self.assertRaises(ValueError):
             USBStreamOutEndpoint(endpoint_number=1, max_packet_size=64, end=True)
+        from luna.gateware.usb.usb3.endpoints.stream import SuperSpeedStreamOutEndpoint
+        self.connect_to(SuperSpeedStreamOutEndpoint(endpoint_number=1, stream_api="amaranth", end=True),
+            "stream", lanes=4, width=32, end=True)
+        with self.assertRaises(ValueError):
+            SuperSpeedStreamOutEndpoint(endpoint_number=1, end=True)
 
     def test_luna_is_the_default(self):
         from luna.gateware.usb.usb2.endpoints.stream import USBStreamInEndpoint
