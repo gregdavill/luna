@@ -14,6 +14,8 @@ given only a bare input buffer, or vice versa.
 
 from math import ceil
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.cdc import FFSynchronizer
 
 
@@ -26,7 +28,7 @@ _LFPS_PERIOD_MAX = 100e-9
 
 
 
-class LFPSSquareWaveDetector(Elaboratable):
+class LFPSSquareWaveDetector(wiring.Component):
     """ Detector that identifies LFPS square-wave patterns.
 
     Operates in the ``pipe`` domain.
@@ -54,9 +56,11 @@ class LFPSSquareWaveDetector(Elaboratable):
         #
         # I/O ports
         #
-        self.rx_gpio  = Signal() # i
-        self.rx_valid = Signal() # i
-        self.present  = Signal() # o
+        super().__init__({
+            "rx_gpio":   In(1),                  # i
+            "rx_valid":  In(1),                  # i
+            "present":   Out(1),                 # o
+        })
 
 
     def elaborate(self, platform):
@@ -160,7 +164,7 @@ class LFPSSquareWaveDetector(Elaboratable):
 
 
 
-class LFPSSquareWaveGenerator(Elaboratable):
+class LFPSSquareWaveGenerator(wiring.Component):
     """Generator that outputs LFPS square-wave patterns.
     """
     def __init__(self, lfps_frequency, pipe_clock_frequency):
@@ -173,10 +177,12 @@ class LFPSSquareWaveGenerator(Elaboratable):
         #
         # I/O ports
         #
-        self.generate   = Signal() # i
+        super().__init__({
+            "generate":    In(1),                  # i
 
-        self.tx_gpio_en = Signal() # o
-        self.tx_gpio    = Signal() # o
+            "tx_gpio_en":  Out(1),                 # o
+            "tx_gpio":     Out(1),                 # o
+        })
 
 
     def elaborate(self, platform):

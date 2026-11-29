@@ -14,6 +14,8 @@
 
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.cdc import FFSynchronizer
 
 from .lfps         import LFPSSquareWaveGenerator, LFPSSquareWaveDetector
@@ -485,7 +487,7 @@ class ECP5SerDesEqualizer(Elaboratable):
         return m
 
 
-class ECP5SerDesResetSequencer(Elaboratable):
+class ECP5SerDesResetSequencer(wiring.Component):
     """ Reset sequencer; ensures that the PLL, CDR, and PCS all start correctly. """
 
     RESET_CYCLES  = 8
@@ -495,29 +497,28 @@ class ECP5SerDesResetSequencer(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
 
         # Reset in.
-        self.reset          = Signal()
-        self.rx_restart     = Signal()  # asynchronous; restarts only the receiver's sequence
+        super().__init__({
+            "reset":          In(1),
+            "rx_restart":     In(1),                  # asynchronous; restarts only the receiver's sequence
 
-        # Status in.
-        self.tx_pll_locked  = Signal()
-        self.rx_has_signal  = Signal()
-        self.rx_cdr_locked  = Signal()
-        self.rx_coding_err  = Signal()
+            # Status in.
+            "tx_pll_locked":  In(1),
+            "rx_has_signal":  In(1),
+            "rx_cdr_locked":  In(1),
+            "rx_coding_err":  In(1),
 
-        # Reset out.
-        self.tx_pll_reset   = Signal(init=1)
-        self.tx_pcs_reset   = Signal(init=1)
-        self.rx_cdr_reset   = Signal(init=1)
-        self.rx_pcs_reset   = Signal(init=1)
+            # Reset out.
+            "tx_pll_reset":   Out(1, init=1),
+            "tx_pcs_reset":   Out(1, init=1),
+            "rx_cdr_reset":   Out(1, init=1),
+            "rx_pcs_reset":   Out(1, init=1),
 
-        # Status out.
-        self.tx_pcs_ready   = Signal()
-        self.rx_pcs_ready   = Signal()
+            # Status out.
+            "tx_pcs_ready":   Out(1),
+            "rx_pcs_ready":   Out(1),
+        })
 
 
     def elaborate(self, platform):

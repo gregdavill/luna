@@ -10,11 +10,13 @@ import logging
 
 from abc import ABCMeta, abstractmethod
 from amaranth import Signal, Module, ClockDomain, ClockSignal, Elaboratable, Instance, ResetSignal
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from ..utils.cdc import stretch_strobe_signal
 
 
-class PHYResetController(Elaboratable):
+class PHYResetController(wiring.Component):
     """ Gateware that implements a short power-on-reset pulse to reset an attached PHY.
 
     I/O ports:
@@ -41,12 +43,11 @@ class PHYResetController(Elaboratable):
         self.reset_length_cycles = ceil(reset_length / clock_period)
         self.stop_length_cycles  = ceil(stop_length  / clock_period)
 
-        #
-        # I/O port
-        #
-        self.trigger   = Signal()
-        self.phy_reset = Signal()
-        self.phy_stop  = Signal()
+        super().__init__({
+            "trigger":    In(1),
+            "phy_reset":  Out(1),
+            "phy_stop":   Out(1),
+        })
 
 
     def elaborate(self, platform):

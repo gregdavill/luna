@@ -7,6 +7,8 @@
 """ SPI and derived interfaces. """
 
 from amaranth import Signal, Module, Cat, Elaboratable
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from ..utils.rec import Record, DIR_FANIN, DIR_FANOUT
 
 from ..test.utils import LunaGatewareTestCase, sync_test_case
@@ -23,7 +25,7 @@ class SPIBus(Record):
         ])
 
 
-class SPIDeviceInterface(Elaboratable):
+class SPIDeviceInterface(wiring.Component):
     """ Simple word-oriented SPI interface.
 
     I/O signals:
@@ -50,18 +52,17 @@ class SPIDeviceInterface(Elaboratable):
         self.msb_first      = msb_first
         self.cs_idles_high  = cs_idles_high
 
-        #
-        # I/O port.
-        #
 
         # SPI
         self.spi = SPIBus()
 
         # Data I/O
-        self.word_in        = Signal(self.word_size)
-        self.word_out       = Signal(self.word_size)
-        self.word_accepted  = Signal()
-        self.word_complete  = Signal()
+        super().__init__({
+            "word_in":        Out(self.word_size),
+            "word_out":       In(self.word_size),
+            "word_accepted":  Out(1),
+            "word_complete":  Out(1),
+        })
 
 
     def spi_edge_detectors(self, m):
@@ -239,7 +240,7 @@ class SPIGatewareTestCase(LunaGatewareTestCase):
 
 
 
-class SPICommandInterface(Elaboratable):
+class SPICommandInterface(wiring.Component):
     """ Variant of an SPIDeviceInterface that accepts command-prefixed data.
 
     I/O signals:
@@ -264,25 +265,24 @@ class SPICommandInterface(Elaboratable):
         self.command_size = command_size
         self.word_size    = word_size
 
-        #
-        # I/O port.
-        #
 
         # SPI
         self.spi = SPIBus()
 
         # Command I/O.
-        self.command        = Signal(self.command_size)
-        self.command_ready  = Signal()
+        super().__init__({
+            "command":        Out(self.command_size),
+            "command_ready":  Out(1),
 
-        # Data I/O
-        self.word_received  = Signal(self.word_size)
-        self.word_to_send   = Signal.like(self.word_received)
-        self.word_complete  = Signal()
+            # Data I/O
+            "word_received":  Out(self.word_size),
+            "word_to_send":   In(self.word_size),
+            "word_complete":  Out(1),
 
-        # Status
-        self.idle    = Signal()
-        self.stalled = Signal()
+            # Status
+            "idle":           Out(1),
+            "stalled":        Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -401,7 +401,7 @@ class SPICommandInterface(Elaboratable):
         return m
 
 
-class SPIRegisterInterface(Elaboratable):
+class SPIRegisterInterface(wiring.Component):
     """ SPI device interface that allows for register reads and writes via SPI.
     The SPI transaction format matches:
 
@@ -444,11 +444,10 @@ class SPIRegisterInterface(Elaboratable):
         self.register_size = register_size
         self.default_read_value  = default_read_value
 
-        #
-        # I/O port
-        #
-        self.idle    = Signal()
-        self.stalled = Signal()
+        super().__init__({
+            "idle":     Out(1),
+            "stalled":  Out(1),
+        })
 
         # Create our SPI I/O.
         self.spi = SPIBus()

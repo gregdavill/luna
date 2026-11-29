@@ -7,11 +7,13 @@
 """ UART interface gateware."""
 
 from amaranth   import Elaboratable, Module, Signal, Cat
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from ..stream       import StreamInterface
 
 
-class UARTTransmitter(Elaboratable):
+class UARTTransmitter(wiring.Component):
     """ Simple UART transitter.
 
     Intended for communicating with the debug controller; currently assumes 8n1.
@@ -46,14 +48,13 @@ class UARTTransmitter(Elaboratable):
     def __init__(self, *, divisor):
         self.divisor = divisor
 
-        #
-        # I/O port
-        #
-        self.tx              = Signal(init=1)
-        self.driving         = Signal()
-        self.stream          = StreamInterface()
+        super().__init__({
+            "tx":       Out(1, init=1),
+            "driving":  Out(1),
+            "stream":   In(StreamInterface.Signature()),
 
-        self.idle            = Signal()
+            "idle":     Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -132,7 +133,7 @@ class UARTTransmitter(Elaboratable):
 
 
 
-class UARTMultibyteTransmitter(Elaboratable):
+class UARTMultibyteTransmitter(wiring.Component):
     """ UART transmitter capable of sending wide words.
 
     Intended for communicating with the debug controller; currently assumes 8n1.
@@ -165,13 +166,12 @@ class UARTMultibyteTransmitter(Elaboratable):
         self.byte_width = byte_width
         self.divisor = divisor
 
-        #
-        # I/O port
-        #
-        self.tx              = Signal(init=1)
-        self.stream          = StreamInterface(payload_width=byte_width * 8)
+        super().__init__({
+            "tx":      Out(1, init=1),
+            "stream":  In(StreamInterface.Signature(payload_width=byte_width * 8)),
 
-        self.idle            = Signal()
+            "idle":    Out(1),
+        })
 
 
     def elaborate(self, platform):

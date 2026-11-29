@@ -9,6 +9,8 @@
 
 from amaranth       import Signal, Module, Cat, Elaboratable, ClockSignal, \
                            ResetSignal, Const
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from ..utils.rec import Record, DIR_FANIN, DIR_FANOUT
 
 from ..utils.io     import delay
@@ -31,7 +33,7 @@ class ULPIInterface(Record):
 
 
 
-class ULPIRegisterWindow(Elaboratable):
+class ULPIRegisterWindow(wiring.Component):
     """ Gateware interface that handles ULPI register reads and writes.
 
     I/O ports:
@@ -68,30 +70,29 @@ class ULPIRegisterWindow(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port.
-        #
 
-        self.ulpi_data_in  = Signal(8)
-        self.ulpi_data_out = Signal(8)
-        self.ulpi_out_req  = Signal()
-        self.ulpi_dir      = Signal()
-        self.ulpi_next     = Signal()
-        self.ulpi_stop     = Signal()
+        super().__init__({
+            "ulpi_data_in":        In(8),
+            "ulpi_data_out":       Out(8),
+            "ulpi_out_req":        Out(1),
+            "ulpi_dir":            In(1),
+            "ulpi_next":           In(1),
+            "ulpi_stop":           Out(1),
 
-        self.ulpi_data_out_next = Signal(8)
-        self.ulpi_out_req_next  = Signal()
-        self.ulpi_stop_next     = Signal()
+            "ulpi_data_out_next":  Out(8),
+            "ulpi_out_req_next":   Out(1),
+            "ulpi_stop_next":      Out(1),
 
-        self.busy          = Signal()
-        self.address       = Signal(6)
-        self.done          = Signal()
+            "busy":                Out(1),
+            "address":             In(6),
+            "done":                Out(1),
 
-        self.read_request  = Signal()
-        self.read_data     = Signal(8)
+            "read_request":        In(1),
+            "read_data":           Out(8),
 
-        self.write_request = Signal()
-        self.write_data    = Signal(8)
+            "write_request":       In(1),
+            "write_data":          In(8),
+        })
 
 
     def elaborate(self, platform):
@@ -374,7 +375,7 @@ class ULPIRxEventDecoder(Elaboratable):
 
 
 
-class ULPIControlTranslator(Elaboratable):
+class ULPIControlTranslator(wiring.Component):
     """ Gateware that translates ULPI control signals to their UTMI equivalents.
 
     I/O port:
@@ -409,28 +410,28 @@ class ULPIControlTranslator(Elaboratable):
         """
 
         self.register_window     = register_window
+
+        super().__init__({
+
+            "bus_idle":                     In(1),
+            "xcvr_select":                  In(2, init=0b01),
+            "term_select":                  In(1),
+            "op_mode":                      In(2),
+            "suspend":                      In(1),
+
+            "id_pullup":                    In(1),
+            "dp_pulldown":                  In(1, init=1),
+            "dm_pulldown":                  In(1, init=1),
+
+            "chrg_vbus":                    In(1),
+            "dischrg_vbus":                 In(1),
+
+            "busy":                         Out(1),
+
+            # Extra/non-UTMI properties.
+            "use_external_vbus_indicator":  In(1, init=1),
+        })
         self.own_register_window = own_register_window
-
-        #
-        # I/O port
-        #
-        self.bus_idle      = Signal()
-        self.xcvr_select   = Signal(2, init=0b01)
-        self.term_select   = Signal()
-        self.op_mode       = Signal(2)
-        self.suspend       = Signal()
-
-        self.id_pullup     = Signal()
-        self.dp_pulldown   = Signal(init=1)
-        self.dm_pulldown   = Signal(init=1)
-
-        self.chrg_vbus     = Signal()
-        self.dischrg_vbus  = Signal()
-
-        self.busy          = Signal()
-
-        # Extra/non-UTMI properties.
-        self.use_external_vbus_indicator = Signal(init=1)
 
         #
         # Internal variables.
@@ -543,7 +544,7 @@ class ULPIControlTranslator(Elaboratable):
 
 
 
-class ULPITransmitTranslator(Elaboratable):
+class ULPITransmitTranslator(wiring.Component):
     """ Accepts UTMI transmit signals, and converts them into ULPI equivalents.
 
     The ULPI outputs are registered. The PHY takes the byte on the bus at each clock edge with NXT
@@ -585,27 +586,26 @@ class ULPITransmitTranslator(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port.
-        #
 
-        self.tx_data         = Signal(8)
-        self.tx_valid        = Signal()
-        self.tx_ready        = Signal()
+        super().__init__({
+            "tx_data":             In(8),
+            "tx_valid":            In(1),
+            "tx_ready":            Out(1),
 
-        self.op_mode         = Signal(2)
-        self.bus_idle        = Signal()
+            "op_mode":             In(2),
+            "bus_idle":            In(1),
 
-        self.ulpi_out_req    = Signal()
-        self.ulpi_data_out   = Signal.like(self.tx_data)
-        self.ulpi_nxt        = Signal()
-        self.ulpi_stp        = Signal()
+            "ulpi_out_req":        Out(1),
+            "ulpi_data_out":       Out(8),
+            "ulpi_nxt":            In(1),
+            "ulpi_stp":            Out(1),
 
-        self.ulpi_out_req_next  = Signal()
-        self.ulpi_data_out_next = Signal.like(self.tx_data)
-        self.ulpi_stp_next      = Signal()
+            "ulpi_out_req_next":   Out(1),
+            "ulpi_data_out_next":  Out(8),
+            "ulpi_stp_next":       Out(1),
 
-        self.busy            = Signal()
+            "busy":                Out(1),
+        })
 
 
     def elaborate(self, platform):

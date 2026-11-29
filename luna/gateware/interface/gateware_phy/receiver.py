@@ -33,10 +33,12 @@
 #
 
 from amaranth          import Elaboratable, Module, Signal, Cat, Const, ClockSignal, ResetInserter
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.cdc  import FFSynchronizer
 from amaranth.lib.fifo import AsyncFIFOBuffered
 
-class RxClockDataRecovery(Elaboratable):
+class RxClockDataRecovery(wiring.Component):
     """RX Clock Data Recovery module.
 
     RxClockDataRecovery synchronizes the USB differential pair with the FPGAs
@@ -86,11 +88,13 @@ class RxClockDataRecovery(Elaboratable):
         self._usbn = usbn_raw
 
 
-        self.line_state_valid = Signal()
-        self.line_state_dj = Signal()
-        self.line_state_dk = Signal()
-        self.line_state_se0 = Signal()
-        self.line_state_se1 = Signal()
+        super().__init__({
+            "line_state_valid":  Out(1),
+            "line_state_dj":     Out(1),
+            "line_state_dk":     Out(1),
+            "line_state_se0":    Out(1),
+            "line_state_se1":    Out(1),
+        })
 
 
 
@@ -199,7 +203,7 @@ class RxClockDataRecovery(Elaboratable):
         return m
 
 
-class RxNRZIDecoder(Elaboratable):
+class RxNRZIDecoder(wiring.Component):
     """RX NRZI decoder.
 
     In order to ensure there are enough bit transitions for a receiver to recover
@@ -252,15 +256,17 @@ class RxNRZIDecoder(Elaboratable):
     """
 
     def __init__(self):
-        self.i_valid = Signal()
-        self.i_dj = Signal()
-        self.i_dk = Signal()
-        self.i_se0 = Signal()
+        super().__init__({
+            "i_valid":  In(1),
+            "i_dj":     In(1),
+            "i_dk":     In(1),
+            "i_se0":    In(1),
 
-        # pass all of the outputs through a pipe stage
-        self.o_valid = Signal(1)
-        self.o_data = Signal(1)
-        self.o_se0 = Signal(1)
+            # pass all of the outputs through a pipe stage
+            "o_valid":  Out(1),
+            "o_data":   Out(1),
+            "o_se0":    Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -278,7 +284,7 @@ class RxNRZIDecoder(Elaboratable):
         return m
 
 
-class RxPacketDetect(Elaboratable):
+class RxPacketDetect(wiring.Component):
     """Packet Detection
 
     Full Speed packets begin with the following sequence:
@@ -332,13 +338,15 @@ class RxPacketDetect(Elaboratable):
     """
 
     def __init__(self):
-        self.i_valid = Signal()
-        self.i_data = Signal()
-        self.i_se0 = Signal()
+        super().__init__({
+            "i_valid":       In(1),
+            "i_data":        In(1),
+            "i_se0":         In(1),
 
-        self.o_pkt_start = Signal()
-        self.o_pkt_active = Signal()
-        self.o_pkt_end = Signal()
+            "o_pkt_start":   Out(1),
+            "o_pkt_active":  Out(1),
+            "o_pkt_end":     Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -391,7 +399,7 @@ class RxPacketDetect(Elaboratable):
 
 
 
-class RxBitstuffRemover(Elaboratable):
+class RxBitstuffRemover(wiring.Component):
     """RX Bitstuff Removal
 
     Long sequences of 1's would cause the receiver to lose it's lock on the
@@ -433,13 +441,15 @@ class RxBitstuffRemover(Elaboratable):
     """
 
     def __init__(self):
-        self.i_valid = Signal()
-        self.i_data = Signal()
+        super().__init__({
+            "i_valid":  In(1),
+            "i_data":   In(1),
 
-        # pass all of the outputs through a pipe stage
-        self.o_data = Signal()
-        self.o_error = Signal()
-        self.o_stall = Signal(init=1)
+            # pass all of the outputs through a pipe stage
+            "o_data":   Out(1),
+            "o_error":  Out(1),
+            "o_stall":  Out(1, init=1),
+        })
 
 
     def elaborate(self, platform):
@@ -479,7 +489,7 @@ class RxBitstuffRemover(Elaboratable):
         return m
 
 
-class RxShifter(Elaboratable):
+class RxShifter(wiring.Component):
     """RX Shifter
 
     A shifter is responsible for shifting in serial bits and presenting them
@@ -518,16 +528,15 @@ class RxShifter(Elaboratable):
     def __init__(self, width):
         self._width = width
 
-        #
-        # I/O port
-        #
-        self.reset   = Signal()
+        super().__init__({
+            "reset":    In(1),
 
-        self.i_valid = Signal()
-        self.i_data  = Signal()
+            "i_valid":  In(1),
+            "i_data":   In(1),
 
-        self.o_data  = Signal(width)
-        self.o_put   = Signal()
+            "o_data":   Out(width),
+            "o_put":    Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -553,26 +562,28 @@ class RxShifter(Elaboratable):
         return m
 
 
-class RxPipeline(Elaboratable):
+class RxPipeline(wiring.Component):
 
     def __init__(self):
-        self.reset = Signal()
+        super().__init__({
+            "reset":              In(1),
 
-        # 12MHz USB alignment pulse in 48MHz clock domain
-        self.o_bit_strobe = Signal()
+            # 12MHz USB alignment pulse in 48MHz clock domain
+            "o_bit_strobe":       Out(1),
 
-        # Reset state is J
-        self.i_usbp = Signal(init=1)
-        self.i_usbn = Signal(init=0)
+            # Reset state is J
+            "i_usbp":             In(1, init=1),
+            "i_usbn":             In(1, init=0),
 
-        self.o_data_strobe = Signal()
-        self.o_data_payload = Signal(8)
+            "o_data_strobe":      Out(1),
+            "o_data_payload":     Out(8),
 
-        self.o_pkt_start = Signal()
-        self.o_pkt_in_progress = Signal()
-        self.o_pkt_end = Signal()
+            "o_pkt_start":        Out(1),
+            "o_pkt_in_progress":  Out(1),
+            "o_pkt_end":          Out(1),
 
-        self.o_receive_error = Signal()
+            "o_receive_error":    Out(1),
+        })
 
 
     def elaborate(self, platform):

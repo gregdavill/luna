@@ -3,6 +3,8 @@
 
 from math import ceil
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from .lfps import _LFPS_PERIOD_MAX
 
@@ -110,7 +112,7 @@ class DRPArbiter(Elaboratable):
         return m
 
 
-class DRPFieldController(Elaboratable):
+class DRPFieldController(wiring.Component):
     """ Gateware that atomically updates part of a word via DRP. """
 
     def __init__(self, *, addr: int, bits: slice, init=0):
@@ -119,7 +121,9 @@ class DRPFieldController(Elaboratable):
 
         self.drp = DRPInterface()
 
-        self.value = Signal(bits.stop - bits.start, init=init)
+        super().__init__({
+            "value":  In(bits.stop - bits.start, init=init),
+        })
 
 
     def elaborate(self, platform):
@@ -167,22 +171,24 @@ class DRPFieldController(Elaboratable):
         return m
 
 
-class GTResetDeferrer(Elaboratable):
+class GTResetDeferrer(wiring.Component):
     """ Gateware that ensures the mandatory post-configuration period before reset, per Xilinx AR43482. """
 
     def __init__(self, ss_clock_frequency):
         self._ss_clock_frequency = ss_clock_frequency
 
         # Reset inputs.
-        self.tx_i = Signal()
-        self.rx_i = Signal()
+        super().__init__({
+            "tx_i":  In(1),
+            "rx_i":  In(1),
 
-        # Reset outputs.
-        self.tx_o = Signal()
-        self.rx_o = Signal()
+            # Reset outputs.
+            "tx_o":  Out(1),
+            "rx_o":  Out(1),
 
-        # Status output.
-        self.done = Signal()
+            # Status output.
+            "done":  Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -211,16 +217,18 @@ class GTResetDeferrer(Elaboratable):
         return m
 
 
-class GTPRXPMAResetWorkaround(Elaboratable):
+class GTPRXPMAResetWorkaround(wiring.Component):
     """ Gateware that ensures the required conditions for GTP receiver are met, per UG482. """
 
     def __init__(self, ss_clock_frequency):
         self._ss_clock_frequency = ss_clock_frequency
 
-        self.i = Signal()
-        self.o = Signal()
+        super().__init__({
+            "i":               In(1),
+            "o":               Out(1),
 
-        self.rxpmaresetdone = Signal()
+            "rxpmaresetdone":  In(1),
+        })
         self.drp = DRPInterface()
 
 
@@ -319,7 +327,7 @@ class GTPRXPMAResetWorkaround(Elaboratable):
 # and can be used from the fabric. On GTP transceivers these ports also exist,
 # under different names: PMARSVDOUT0/PMARSVDOUT1 and PMARSVDIN2, respectively.
 
-class GTOOBClockDivider(Elaboratable):
+class GTOOBClockDivider(wiring.Component):
     """ Gateware that derives a clock for the out-of-band detector suitable for demodulating LFPS signaling. """
 
     # Out-of-band decoding requires an auxiliary clock with a specific frequency.
@@ -343,7 +351,9 @@ class GTOOBClockDivider(Elaboratable):
         # there would always be a transition.
         self._ratio = ceil((ss_clock_frequency * 3) * (max_pulse_period / 2))
 
-        self.o = Signal()
+        super().__init__({
+            "o":  Out(1),
+        })
 
 
     def elaborate(self, platform):

@@ -33,11 +33,13 @@
 #
 
 from amaranth          import Elaboratable, Module, Signal, Cat, Const, ResetInserter
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.cdc  import FFSynchronizer
 
 
 
-class TxShifter(Elaboratable):
+class TxShifter(wiring.Component):
     """Transmit Shifter
 
     TxShifter accepts parallel data and shifts it out serially.
@@ -76,17 +78,16 @@ class TxShifter(Elaboratable):
     def __init__(self, width):
         self._width = width
 
-        #
-        # I/O Port
-        #
-        self.i_data   = Signal(width)
-        self.i_enable = Signal()
-        self.i_clear  = Signal()
+        super().__init__({
+            "i_data":    In(width),
+            "i_enable":  In(1),
+            "i_clear":   In(1),
 
-        self.o_get    = Signal()
-        self.o_empty  = Signal()
+            "o_get":     Out(1),
+            "o_empty":   Out(1),
 
-        self.o_data   = Signal()
+            "o_data":    Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -128,7 +129,7 @@ class TxShifter(Elaboratable):
 
 
 
-class TxNRZIEncoder(Elaboratable):
+class TxNRZIEncoder(wiring.Component):
     """
     NRZI Encode
 
@@ -172,14 +173,16 @@ class TxNRZIEncoder(Elaboratable):
     """
 
     def __init__(self):
-        self.i_valid = Signal()
-        self.i_oe = Signal()
-        self.i_data = Signal()
+        super().__init__({
+            "i_valid":  In(1),
+            "i_oe":     In(1),
+            "i_data":   In(1),
 
-        # flop all outputs
-        self.o_usbp = Signal()
-        self.o_usbn = Signal()
-        self.o_oe = Signal()
+            # flop all outputs
+            "o_usbp":   Out(1),
+            "o_usbn":   Out(1),
+            "o_oe":     Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -282,7 +285,7 @@ class TxNRZIEncoder(Elaboratable):
         return m
 
 
-class TxBitstuffer(Elaboratable):
+class TxBitstuffer(wiring.Component):
     """
     Bitstuff Insertion
 
@@ -315,11 +318,13 @@ class TxBitstuffer(Elaboratable):
         Used to apply backpressure on the tx pipeline.
     """
     def __init__(self):
-        self.i_data = Signal()
+        super().__init__({
+            "i_data":        In(1),
 
-        self.o_stall = Signal()
-        self.o_will_stall = Signal()
-        self.o_data = Signal()
+            "o_stall":       Out(1),
+            "o_will_stall":  Out(1),
+            "o_data":        Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -369,23 +374,25 @@ class TxBitstuffer(Elaboratable):
         return m
 
 
-class TxPipeline(Elaboratable):
+class TxPipeline(wiring.Component):
     def __init__(self):
-        self.i_bit_strobe = Signal()
+        super().__init__({
+            "i_bit_strobe":    In(1),
 
-        self.i_data_payload = Signal(8)
-        self.o_data_strobe = Signal()
+            "i_data_payload":  In(8),
+            "o_data_strobe":   Out(1),
 
-        self.i_oe = Signal()
+            "i_oe":            In(1),
 
-        self.o_usbp = Signal()
-        self.o_usbn = Signal()
-        self.o_oe = Signal()
+            "o_usbp":          Out(1),
+            "o_usbn":          Out(1),
+            "o_oe":            Out(1),
 
-        self.o_pkt_end = Signal()
+            "o_pkt_end":       In(1),
 
-        self.fit_dat = Signal()
-        self.fit_oe  = Signal()
+            "fit_dat":         Out(1),
+            "fit_oe":          Out(1),
+        })
 
 
     def elaborate(self, platform):
