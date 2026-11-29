@@ -12,6 +12,9 @@ from collections import namedtuple
 from amaranth     import *
 from amaranth.sim import Simulator
 
+from amaranth.lib.wiring import connect
+
+from luna.gateware.stream.future             import EndOnIdle
 from luna.gateware.usb.usb2.endpoints.stream import USBStreamInEndpoint, USBMultibyteStreamInEndpoint
 
 EP  = 1
@@ -51,9 +54,10 @@ def expected_packets(beats, mps=MPS, byte_width=1):
 
 
 def run(endpoint, beats, *, poll_every=20, gaps=0, seed=1, cycles=3000):
-    """ Feeds `beats` into the endpoint's (Amaranth) stream, `gaps` idle cycles at most between them;
-    a host polls with an IN token every `poll_every` cycles, and ACKs each packet. Returns the
-    packets sent; fails if the endpoint doesn't take every beat within `cycles`. """
+    """ Feeds `beats` into the endpoint's (Amaranth) stream, `gaps` idle cycles at most between them
+    (and an int in `beats` is that many idle cycles); a host polls with an IN token every
+    `poll_every` cycles, and ACKs each packet. Returns the packets sent; fails if the endpoint
+    doesn't take every beat within `cycles`. """
     iface  = endpoint.interface
     sink   = endpoint.stream
     rng    = random.Random(seed)
@@ -63,6 +67,11 @@ def run(endpoint, beats, *, poll_every=20, gaps=0, seed=1, cycles=3000):
     async def producer(ctx):
         budget = cycles
         for beat in beats:
+            if isinstance(beat, int):
+                for _ in range(beat):
+                    await ctx.tick("usb")
+                budget -= beat
+                continue
             for _ in range(rng.randint(0, gaps)):
                 await ctx.tick("usb")
                 budget -= 1
@@ -113,7 +122,8 @@ def run(endpoint, beats, *, poll_every=20, gaps=0, seed=1, cycles=3000):
     sim.add_testbench(producer)
     sim.add_testbench(host)
     sim.run()
-    assert len(taken) == len(beats), f"the endpoint took {len(taken)} of {len(beats)} beats"
+    count = sum(1 for beat in beats if not isinstance(beat, int))
+    assert len(taken) == count, f"the endpoint took {len(taken)} of {count} beats"
     return result
 
 
@@ -125,6 +135,21 @@ STREAMS = {
     "last then end":     data(*range(8), last=True) + END,       # a ZLP, then an empty transfer
     "mixed":             data(1, 2, 3) + END + data(*range(10)) + END + END + data(7, last=True),
 }
+
+
+class _EndOnIdleEndpoint(Elaboratable):
+    """ An EndOnIdle in front of a USBStreamInEndpoint with `end`: its `stream` is the EndOnIdle's. """
+    def __init__(self):
+        self.end_on_idle = EndOnIdle(domain="usb")
+        self.endpoint    = USBStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS, stream_api="amaranth",
+                                               end=True)
+        self.stream, self.interface = self.end_on_idle.sink, self.endpoint.interface
+
+    def elaborate(self, platform):
+        m = Module()
+        m.submodules.end_on_idle, m.submodules.endpoint = self.end_on_idle, self.endpoint
+        connect(m, self.end_on_idle.source, self.endpoint.stream)
+        return m
 
 
 class USBStreamInEndpointEndTest(unittest.TestCase):
@@ -146,6 +171,22 @@ class USBStreamInEndpointEndTest(unittest.TestCase):
     def test_multibyte_stream_in_endpoint(self):
         self.check(lambda: USBMultibyteStreamInEndpoint(byte_width=2, endpoint_number=EP, max_packet_size=MPS,
                                                         stream_api="amaranth", end=True), byte_width=2)
+
+    def test_end_on_idle(self):
+        # Bursts without `last`, as from a serial port: each reaches the host when it pauses, in
+        # a short packet, or in full packets and a ZLP.
+        bursts = [3, MPS, 10, 2 * MPS, 1]
+        beats, packets, value = [], [], 0
+        for length in bursts:
+            beats += data(*range(value, value + length)) + [60]
+            burst = list(range(value, value + length))
+            packets += [burst[i:i + MPS] for i in range(0, length, MPS)]
+            if length % MPS == 0:
+                packets.append([])
+            value += length
+        for poll_every in (5, 40):
+            with self.subTest(poll_every=poll_every):
+                self.assertEqual(run(_EndOnIdleEndpoint(), beats, poll_every=poll_every), packets)
 
     def test_end_needs_amaranth_streams(self):
         with self.assertRaises(ValueError):

@@ -216,3 +216,70 @@ def luna_stream(m, port, *, stream_api="luna", payload_width=8, valid_width=1, n
         m.submodules[f"{name}_adapter"] = adapter
         wiring.connect(m, adapter.source, wiring.flipped(port))
         return adapter.sink
+
+
+class EndOnIdle(wiring.Component):
+    """ Ends each burst of a packetized stream: adds an ``end`` transfer when the stream pauses after
+    data that no ``last`` or ``end`` has ended.
+
+    For a stream into an IN endpoint built with ``end=True``, whose data shouldn't wait for more: a
+    serial port's, for instance, which the host reads with transfers longer than the data. On the
+    ``end``, the endpoint ends its transfer, with a short packet or a ZLP after a full one; so each
+    burst reaches the host when it pauses, without the producer knowing which of its data is last.
+
+    Transfers pass through unchanged, without delay. The added ``end`` transfer (``first``,
+    ``last``, ``data`` and ``mask`` clear) is held until it's taken, and the sink waits meanwhile.
+
+    Attributes
+    ----------
+    sink: amaranth.lib.stream.Interface, input stream
+        The stream, of :class:`Packet` payloads with ``end``.
+    source: amaranth.lib.stream.Interface, output stream
+        The same stream, with the ``end`` transfers added.
+
+    Parameters
+    ----------
+    data_layout: shape-like
+        The shape of the data carried by each transfer.
+    mask: int, optional
+        The width of the payloads' lane ``mask``, if they have one.
+    domain: str
+        The clock domain of the streams.
+    """
+
+    def __init__(self, data_layout=unsigned(8), *, mask=None, domain="sync"):
+        self._domain = domain
+        layout = Packet(data_layout, end=True, mask=mask)
+        super().__init__({
+            "sink":   In(stream.Signature(layout)),
+            "source": Out(stream.Signature(layout)),
+        })
+
+    def elaborate(self, platform):
+        m = Module()
+        sync = m.d[self._domain]
+
+        unended = Signal()   # Data has passed that no `last` or `end` has ended yet.
+        ending  = Signal()   # An `end` transfer is being offered.
+
+        with m.If(ending):
+            m.d.comb += [
+                self.source.valid  .eq(1),
+                self.source.p.end  .eq(1),
+            ]
+            with m.If(self.source.ready):
+                sync += [ending.eq(0), unended.eq(0)]
+        with m.Else():
+            m.d.comb += [
+                self.source.valid  .eq(self.sink.valid),
+                self.source.payload.eq(self.sink.payload),
+                self.sink.ready    .eq(self.source.ready),
+            ]
+            with m.If(self.sink.valid & self.source.ready):
+                sync += unended.eq(~(self.sink.p.last | self.sink.p.end))
+            # Nothing offered: the stream has paused. (We only start offering on a cycle where we
+            # offer nothing, so nothing offered is withdrawn.)
+            with m.Elif(~self.sink.valid & unended):
+                sync += ending.eq(1)
+
+        return m
