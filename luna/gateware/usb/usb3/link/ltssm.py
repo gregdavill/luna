@@ -14,12 +14,14 @@ import math
 import os
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from ....utils.coding import Encoder
 from amaranth.lib.cdc  import PulseSynchronizer
 
 
 
-class LTSSMController(Elaboratable):
+class LTSSMController(wiring.Component):
     """ Link Training and Status State Machine
 
     This state machine orchestrates USB bringup, link training, and power saving.
@@ -99,77 +101,76 @@ class LTSSMController(Elaboratable):
 
         # SuperSpeed availability, for a USB 2.0 interface: connect USB 2.0 while `ss_disabled`;
         # disconnect it when `ss_training` (Polling) after a USB 2.0 bus reset.
-        self.usb2_bus_reset = Signal()   # i, strobe: a USB 2.0 bus reset was received
-        self.ss_disabled    = Signal()   # o
-        self.ss_training    = Signal()   # o
+        super().__init__({
+            "usb2_bus_reset":                In(1),                  # strobe: a USB 2.0 bus reset was received
+            "ss_disabled":                   Out(1),
+            "ss_training":                   Out(1),
 
-        #
-        # I/O port.
-        #
-        self.power_on_reset            = Signal()
+            "power_on_reset":                In(1),
 
-        self.link_ready                = Signal()
-        self.in_usb_reset              = Signal()
-        self.entering_u0               = Signal()
+            "link_ready":                    Out(1),
+            "in_usb_reset":                  In(1),
+            "entering_u0":                   Out(1),
 
-        # External event controls.
-        self.trigger_link_recovery     = Signal()
+            # External event controls.
+            "trigger_link_recovery":         In(1),
 
-        # Power states.
-        self.phy_ready                 = Signal()
+            # Power states.
+            "phy_ready":                     In(1),
 
-        # Link control signals.
-        self.tx_electrical_idle        = Signal()
-        self.engage_terminations       = Signal()
-        self.invert_rx_polarity        = Signal()
-        self.train_equalizer           = Signal()
-        self.disable_scrambling        = Signal()
+            # Link control signals.
+            "tx_electrical_idle":            Out(1),
+            "engage_terminations":           Out(1),
+            "invert_rx_polarity":            Out(1),
+            "train_equalizer":               Out(1),
+            "disable_scrambling":            In(1),
 
-        # Receiver detection.
-        self.perform_rx_detection      = Signal()
-        self.link_partner_detected     = Signal()
-        self.no_link_partner_detected  = Signal()
+            # Receiver detection.
+            "perform_rx_detection":          Out(1),
+            "link_partner_detected":         In(1),
+            "no_link_partner_detected":      In(1),
 
-        # LFPS detection / emission.
-        self.lfps_polling_detected     = Signal()
-        self.send_lfps_polling         = Signal()
-        # U3 (suspend): entry once the link layer has accepted LGO_U3 (LAU, then LPMA or the
-        # PM_ENTRY_TIMER); exit by the LFPS wakeup handshake.
-        self.enter_u3                  = Signal()   # i, strobe
-        self.lfps_signaling_present    = Signal()   # i
-        self.send_lfps_wake            = Signal()   # o
-        self.lfps_cycles_sent          = Signal(16)
+            # LFPS detection / emission.
+            "lfps_polling_detected":         In(1),
+            "send_lfps_polling":             Out(1),
+            # U3 (suspend): entry once the link layer has accepted LGO_U3 (LAU, then LPMA or the
+            # PM_ENTRY_TIMER); exit by the LFPS wakeup handshake.
+            "enter_u3":                      In(1),                  # strobe
+            "lfps_signaling_present":        In(1),
+            "send_lfps_wake":                Out(1),
+            "lfps_cycles_sent":              In(16),
 
-        # Training set detection signals.
-        self.tseq_detected             = Signal()
-        self.ts1_detected              = Signal()
-        self.inverted_ts1_detected     = Signal()
-        self.ts2_detected              = Signal()
+            # Training set detection signals.
+            "tseq_detected":                 In(1),
+            "ts1_detected":                  In(1),
+            "inverted_ts1_detected":         In(1),
+            "ts2_detected":                  In(1),
 
-        self.hot_reset_requested       = Signal()
-        self.loopback_requested        = Signal()
-        self.no_scrambling_requested   = Signal()
+            "hot_reset_requested":           In(1),
+            "loopback_requested":            In(1),
+            "no_scrambling_requested":       In(1),
 
-        # Training set generation signals.
-        self.send_tseq_burst           = Signal()
-        self.send_ts1_burst            = Signal()
-        self.send_ts2_burst            = Signal()
-        self.ts_burst_complete         = Signal()
-        self.request_hot_reset         = Signal()
-        self.request_no_scrambling     = Signal()
+            # Training set generation signals.
+            "send_tseq_burst":               Out(1),
+            "send_ts1_burst":                Out(1),
+            "send_ts2_burst":                Out(1),
+            "ts_burst_complete":             In(1),
+            "request_hot_reset":             Out(1),
+            "request_no_scrambling":         Out(1),
 
-        # Late-stage link management; physical layer control.
-        self.enable_scrambling         = Signal()
-        self.perform_idle_handshake    = Signal()
-        self.idle_handshake_complete   = Signal()
+            # Late-stage link management; physical layer control.
+            "enable_scrambling":             Out(1),
+            "perform_idle_handshake":        Out(1),
+            "idle_handshake_complete":       In(1),
 
-        # Loopback & compliance.
-        self.act_as_loopback           = Signal()
-        self.emit_compliance_pattern   = Signal()
-        self.enable_compliance_scrambling = Signal()
+            # Loopback & compliance.
+            "act_as_loopback":               Out(1),
+            "emit_compliance_pattern":       In(1),
+            "enable_compliance_scrambling":  In(1),
 
-        # Debug: current state, as an index into STATES.
-        self.state                     = Signal(range(len(self.STATES)))
+            # Debug: current state, as an index into STATES.
+            "state":                         Out(range(len(self.STATES))),
+        })
 
 
 

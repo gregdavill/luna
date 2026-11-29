@@ -12,6 +12,8 @@ import operator
 import functools
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from .coding   import COM, stream_word_matches_symbol
 from ...stream import USBRawSuperSpeedStream
@@ -22,7 +24,7 @@ from ...stream import USBRawSuperSpeedStream
 # See [USB3.2r1: Appendix B].
 #
 
-class ScramblerLFSR(Elaboratable):
+class ScramblerLFSR(wiring.Component):
     """ Scrambler LFSR.
 
     Linear feedback shift register used for USB3 scrambling.
@@ -47,12 +49,11 @@ class ScramblerLFSR(Elaboratable):
     def __init__(self, initial_value=0xffff):
         self._initial_value = initial_value
 
-        #
-        # I/O port
-        #
-        self.clear   = Signal()
-        self.advance = Signal()
-        self.value   = Signal(32)
+        super().__init__({
+            "clear":    In(1),
+            "advance":  In(1),
+            "value":    Out(32),
+        })
 
 
     def elaborate(self, platform):
@@ -133,7 +134,7 @@ class ScramblerLFSR(Elaboratable):
         return m
 
 
-class Scrambler(Elaboratable):
+class Scrambler(wiring.Component):
     """ USB3-compliant data scrambler.
 
     Scrambles the transmitted data stream to reduce EMI.
@@ -157,18 +158,17 @@ class Scrambler(Elaboratable):
     def __init__(self, initial_value=0x7dbd):
         self._initial_value = initial_value
 
-        #
-        # I/O port
-        #
-        self.clear  = Signal()
-        self.enable = Signal()
-        self.hold   = Signal()
+        super().__init__({
+            "clear":      In(1),
+            "enable":     In(1),
+            "hold":       In(1),
 
-        self.sink   = USBRawSuperSpeedStream()
-        self.source = USBRawSuperSpeedStream()
+            "sink":       In(USBRawSuperSpeedStream.Signature()),
+            "source":     Out(USBRawSuperSpeedStream.Signature()),
 
-        # Debug signaling.
-        self.lfsr_state = Signal.like(self.source.data)
+            # Debug signaling.
+            "lfsr_state": Out(32),
+        })
 
 
     def elaborate(self, platform):

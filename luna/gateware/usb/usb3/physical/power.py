@@ -8,10 +8,12 @@
 import logging
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.cdc import PulseSynchronizer, FFSynchronizer
 
 
-class PHYResetController(Elaboratable):
+class PHYResetController(wiring.Component):
     """ Gateware responsible for bringing up a PIPE PHY.
 
     Note that this gateware resides in `sync`, rather than one of our
@@ -38,13 +40,12 @@ class PHYResetController(Elaboratable):
     def __init__(self, *, sync_frequency):
         self._sync_frequency = sync_frequency
 
-        #
-        # I/O port
-        #
-        self.reset          = Signal()
-        self.ready          = Signal()
+        super().__init__({
+            "reset":       Out(1),
+            "ready":       Out(1),
 
-        self.phy_status     = Signal()
+            "phy_status":  In(1),
+        })
 
 
 
@@ -101,7 +102,7 @@ class PHYResetController(Elaboratable):
 
 
 
-class LinkPartnerDetector(Elaboratable):
+class LinkPartnerDetector(wiring.Component):
     """ Light abstraction over our PIPE receiver detection mechanism.
 
     Primarily responsible for the power state sequencing necessary during receiver detection.
@@ -133,18 +134,17 @@ class LinkPartnerDetector(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.request_detection = Signal()
+        super().__init__({
+            "request_detection":  In(1),
 
-        self.power_state       = Signal(2, init=2)
-        self.detection_control = Signal()
-        self.phy_status        = Signal()
-        self.rx_status         = Signal(3)
+            "power_state":        Out(2, init=2),
+            "detection_control":  Out(1),
+            "phy_status":         In(1),
+            "rx_status":          In(3),
 
-        self.new_result        = Signal()
-        self.partner_present   = Signal()
+            "new_result":         Out(1),
+            "partner_present":    Out(1),
+        })
 
 
 

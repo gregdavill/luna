@@ -8,6 +8,8 @@
 import math
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from ....interface.pipe import TXDeemphMode
 from ...stream          import USBRawSuperSpeedStream, SuperSpeedStreamArbiter, SuperSpeedStreamInterface
@@ -24,7 +26,7 @@ from .data         import DataPacketReceiver, DataPacketTransmitter, DataHeaderP
 from .compliance   import CompliancePatternEmitter
 
 
-class USB3LinkLayer(Elaboratable):
+class USB3LinkLayer(wiring.Component):
     """ Abstraction encapsulating the USB3 link layer hardware.
 
     Performs the lower-level data manipulations associated with transporting USB3 packets
@@ -50,52 +52,51 @@ class USB3LinkLayer(Elaboratable):
         self._clock_frequency = ss_clock_frequency
         self._ss_disabled_fallback = ss_disabled_fallback
 
-        #
-        # I/O port
-        #
 
         # SuperSpeed availability, for a USB 2.0 interface (see LTSSMController: ss_disabled_fallback).
-        self.usb2_bus_reset = Signal()   # i
-        self.ss_disabled    = Signal()   # o
-        self.ss_training    = Signal()   # o
+        super().__init__({
+            "usb2_bus_reset":             In(1),                  # i
+            "ss_disabled":                Out(1),                 # o
+            "ss_training":                Out(1),                 # o
 
-        # Header packet exchanges.
-        self.header_sink               = HeaderQueue()
-        self.header_source             = HeaderQueue()
+            # Header packet exchanges.
+            "header_sink":                In(HeaderQueue.Signature()),
+            "header_source":              Out(HeaderQueue.Signature()),
 
-        # Data packet exchange interface.
-        self.data_source               = SuperSpeedStreamInterface()
-        self.data_header_from_host     = DataHeaderPacket()
-        self.data_source_complete      = Signal()
-        self.data_source_invalid       = Signal()
-        self.data_source_new_header    = Signal()  # Strobe: data_header_from_host updated.
+            # Data packet exchange interface.
+            "data_source":                Out(SuperSpeedStreamInterface.Signature()),
+            "data_header_from_host":      Out(DataHeaderPacket.get_layout()),
+            "data_source_complete":       Out(1),
+            "data_source_invalid":        Out(1),
+            "data_source_new_header":     Out(1),                 # Strobe: data_header_from_host updated.
 
-        self.data_sink                 = SuperSpeedStreamInterface()
-        self.data_sink_send_zlp        = Signal()
-        self.data_sink_sequence_number = Signal(5)
-        self.data_sink_endpoint_number = Signal(4)
-        self.data_sink_length          = Signal(range(1024 + 1))
-        self.data_sink_direction       = Signal()
-        self.data_sink_end_of_burst    = Signal()
-        self.data_sink_idle            = Signal() # Data transmitter ready for a new packet.
+            "data_sink":                  In(SuperSpeedStreamInterface.Signature()),
+            "data_sink_send_zlp":         In(1),
+            "data_sink_sequence_number":  In(5),
+            "data_sink_endpoint_number":  In(4),
+            "data_sink_length":           In(range(1024 + 1)),
+            "data_sink_direction":        In(1),
+            "data_sink_end_of_burst":     In(1),
+            "data_sink_idle":             Out(1),                 # Data transmitter ready for a new packet.
 
-        # Device state for header packets
-        self.current_address           = Signal(7)
+            # Device state for header packets
+            "current_address":            In(7),
 
-        # Status signals.
-        self.trained                   = Signal()
-        self.ready                     = Signal()
-        self.in_reset                  = Signal()
+            # Status signals.
+            "trained":                    Out(1),
+            "ready":                      Out(1),
+            "in_reset":                   Out(1),
 
-        # Test and debug signals.
-        self.ltssm_state               = Signal(range(len(LTSSMController.STATES))) # LTSSMController.STATES index.
-        # Debug event strobes, one bit per DEBUG_EVENTS entry.
-        self.debug_events              = Signal(len(self.DEBUG_EVENTS))
-        # Debug: header packet transmit credits available, and packets not yet acknowledged (LGOOD).
-        self.debug_tx_credits          = Signal(3)
-        self.debug_tx_pending          = Signal(3)
-        self.disable_scrambling        = Signal()
-        self.enable_compliance         = Signal()
+            # Test and debug signals.
+            "ltssm_state":                Out(range(len(LTSSMController.STATES))),  # LTSSMController.STATES index.
+            # Debug event strobes, one bit per DEBUG_EVENTS entry.
+            "debug_events":               Out(len(self.DEBUG_EVENTS)),
+            # Debug: header packet transmit credits available, and packets not yet acknowledged (LGOOD).
+            "debug_tx_credits":           Out(3),
+            "debug_tx_pending":           Out(3),
+            "disable_scrambling":         In(1),
+            "enable_compliance":          In(1),
+        })
 
 
     def elaborate(self, platform):

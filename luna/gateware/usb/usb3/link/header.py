@@ -192,7 +192,7 @@ class HeaderQueueArbiter(StreamArbiter):
 
 
 
-class HeaderQueueDemultiplexer(Elaboratable):
+class HeaderQueueDemultiplexer(wiring.Component):
     """ Gateware that accepts a single Header Queue, and routes it to multiple modules.
 
     Assumes that each type of header is handled by a separate module, and thus no two inputs
@@ -209,10 +209,9 @@ class HeaderQueueDemultiplexer(Elaboratable):
     def __init__(self):
         self._consumers = []
 
-        #
-        # I/O port
-        #
-        self.sink = HeaderQueue()
+        super().__init__({
+            "sink":  In(HeaderQueue.Signature()),
+        })
 
 
     def add_consumer(self, interface: HeaderQueue):

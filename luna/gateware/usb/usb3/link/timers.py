@@ -6,9 +6,11 @@
 """ U0 link-maintenance timers. """
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 
-class LinkMaintenanceTimers(Elaboratable):
+class LinkMaintenanceTimers(wiring.Component):
     """ Timers which ensure link integrity is maintained in U0.
 
     These timers ensure that we provide enough traffic to maintain link state,
@@ -49,18 +51,17 @@ class LinkMaintenanceTimers(Elaboratable):
     def __init__(self, *, ss_clock_frequency=125e6):
         self._clock_frequency = ss_clock_frequency
 
-        #
-        # I/O port.
-        #
-        self.enable                   = Signal()
+        super().__init__({
+            "enable":                    In(1),
 
-        self.link_command_received    = Signal()
-        self.packet_received          = Signal()
+            "link_command_received":     In(1),
+            "packet_received":           In(1),
 
-        self.link_command_transmitted = Signal()
+            "link_command_transmitted":  In(1),
 
-        self.schedule_keepalive       = Signal()
-        self.transition_to_recovery   = Signal()
+            "schedule_keepalive":        Out(1),
+            "transition_to_recovery":    Out(1),
+        })
 
 
     def elaborate(self, platform):

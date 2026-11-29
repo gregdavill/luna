@@ -10,6 +10,8 @@
 from collections import namedtuple
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from ..physical.coding import NamedSymbol, D, K, COM, IDL
 from ...stream         import USBRawSuperSpeedStream
@@ -33,22 +35,21 @@ PATTERNS = [
 ]
 
 
-class CompliancePatternEmitter(Elaboratable):
+class CompliancePatternEmitter(wiring.Component):
     """ Emitter for USB3 physical layer compliance test patterns.
     """
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.source             = USBRawSuperSpeedStream()
+        super().__init__({
+            "source":              Out(USBRawSuperSpeedStream.Signature()),
 
-        self.enable             = Signal()
-        self.enable_scrambling  = Signal()
-        self.lfps_ping_detected = Signal()
-        self.send_lfps_polling  = Signal()
-        self.disable_deemph     = Signal()
-        self.tx_ones_zeros      = Signal()
+            "enable":              In(1),
+            "enable_scrambling":   Out(1),
+            "lfps_ping_detected":  In(1),
+            "send_lfps_polling":   Out(1),
+            "disable_deemph":      Out(1),
+            "tx_ones_zeros":       Out(1),
+        })
 
 
 

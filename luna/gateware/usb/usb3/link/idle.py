@@ -6,10 +6,12 @@
 """ Logical idle detection / polling gateware. """
 
 from amaranth         import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from ...stream        import USBRawSuperSpeedStream
 
-class IdleHandshakeHandler(Elaboratable):
+class IdleHandshakeHandler(wiring.Component):
     """ Unit that performs the USB3 idle handshake.
 
     The Idle Handshake occurs after link training; and is the first step of
@@ -39,14 +41,13 @@ class IdleHandshakeHandler(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.sink                    = USBRawSuperSpeedStream()
+        super().__init__({
+            "sink":                     In(USBRawSuperSpeedStream.Signature()),
 
-        self.enable                  = Signal()
-        self.idle_detected           = Signal()
-        self.idle_handshake_complete = Signal()
+            "enable":                   In(1),
+            "idle_detected":            Out(1),
+            "idle_handshake_complete":  Out(1),
+        })
 
 
     def elaborate(self, platform):

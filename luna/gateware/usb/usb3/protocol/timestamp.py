@@ -6,12 +6,14 @@
 """ Isochronous Timestamp Packet (ITP)-related gateware. """
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from usb_protocol.types.superspeed import HeaderPacketType
 
 from ..link.header import HeaderQueue, HeaderPacket
 
 
-class TimestampPacketReceiver(Elaboratable):
+class TimestampPacketReceiver(wiring.Component):
     """ Gateware that receives Isochronous Timestamp Packets, and keeps time.
 
     Attributes
@@ -27,14 +29,13 @@ class TimestampPacketReceiver(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.header_sink          = HeaderQueue()
+        super().__init__({
+            "header_sink":           In(HeaderQueue.Signature()),
 
-        self.update_received      = Signal()
-        self.bus_interval_counter = Signal(14)
-        self.delta                = Signal(13)
+            "update_received":       Out(1),
+            "bus_interval_counter":  Out(14),
+            "delta":                 Out(13),
+        })
 
 
     def elaborate(self, platform):

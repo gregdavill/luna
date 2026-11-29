@@ -9,6 +9,8 @@ import operator
 import functools
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 
 def compute_usb_crc5(protected_bits):
@@ -42,7 +44,7 @@ def compute_usb_crc5(protected_bits):
 
 
 
-class HeaderPacketCRC(Elaboratable):
+class HeaderPacketCRC(wiring.Component):
     """ Gateware that computes a running CRC-16 for the first three words of a header packet.
 
     Attributes
@@ -68,15 +70,14 @@ class HeaderPacketCRC(Elaboratable):
     def __init__(self, initial_value=0xFFFF):
         self._initial_value = initial_value
 
-        #
-        # I/O port
-        #
-        self.clear       = Signal()
+        super().__init__({
+            "clear":        In(1),
 
-        self.data_input  = Signal(32)
-        self.advance_crc = Signal()
+            "data_input":   In(32),
+            "advance_crc":  In(1),
 
-        self.crc   = Signal(16, init=initial_value)
+            "crc":          Out(16, init=initial_value),
+        })
 
 
     def _generate_next_crc(self, current_crc, data_in):
@@ -151,7 +152,7 @@ class HeaderPacketCRC(Elaboratable):
 
 
 
-class DataPacketPayloadCRC(Elaboratable):
+class DataPacketPayloadCRC(wiring.Component):
     """ Gateware that computes a running CRC-32 for a data packet payload.
 
     This CRC is more complicated than others, as Data Packet Payloads are not
@@ -195,26 +196,25 @@ class DataPacketPayloadCRC(Elaboratable):
     def __init__(self, initial_value=0xFFFFFFFF):
         self._initial_value = initial_value
 
-        #
-        # I/O port
-        #
-        self.clear        = Signal()
+        super().__init__({
+            "clear":         In(1),
 
-        self.data_input   = Signal(32)
-        self.advance_word = Signal()
-        # Alternatively, `advance` with `valid` (0b1111, 0b0111, 0b0011 or 0b0001): `valid` alone
-        # selects the next CRC, and `advance` only enables the register, keeping a transmitter's
-        # ready off the CRC's data path.
-        self.advance      = Signal()
-        self.valid        = Signal(4)
-        self.advance_3B   = Signal()
-        self.advance_2B   = Signal()
-        self.advance_1B   = Signal()
+            "data_input":    In(32),
+            "advance_word":  In(1),
+            # Alternatively, `advance` with `valid` (0b1111, 0b0111, 0b0011 or 0b0001): `valid` alone
+            # selects the next CRC, and `advance` only enables the register, keeping a transmitter's
+            # ready off the CRC's data path.
+            "advance":       In(1),
+            "valid":         In(4),
+            "advance_3B":    In(1),
+            "advance_2B":    In(1),
+            "advance_1B":    In(1),
 
-        self.crc         = Signal(32)
-        self.next_crc_3B = Signal(32)
-        self.next_crc_2B = Signal(32)
-        self.next_crc_1B = Signal(32)
+            "crc":           Out(32),
+            "next_crc_3B":   Out(32),
+            "next_crc_2B":   Out(32),
+            "next_crc_1B":   Out(32),
+        })
 
 
     def _generate_next_full_crc(self, current_crc, data_in):

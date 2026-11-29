@@ -6,6 +6,8 @@
 """ Link Management Packet (LMP) -related gateware. """
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from usb_protocol.types.superspeed import HeaderPacketType, LinkManagementPacketSubtype
 
 from ..link.header import HeaderQueue, HeaderPacket
@@ -49,7 +51,7 @@ class PortConfigurationResponseHeaderPacket(HeaderPacket):
 
 
 
-class LinkManagementPacketHandler(Elaboratable):
+class LinkManagementPacketHandler(wiring.Component):
     """ Gateware that handles Link Management Packets.
 
     Attributes
@@ -72,15 +74,14 @@ class LinkManagementPacketHandler(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.header_sink   = HeaderQueue()
-        self.header_source = HeaderQueue()
+        super().__init__({
+            "header_sink":    In(HeaderQueue.Signature()),
+            "header_source":  Out(HeaderQueue.Signature()),
 
-        # Status / control.
-        self.usb_reset     = Signal()
-        self.link_ready    = Signal()
+            # Status / control.
+            "usb_reset":      In(1),
+            "link_ready":     In(1),
+        })
 
 
     def elaborate(self, platform):

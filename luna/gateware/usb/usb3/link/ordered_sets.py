@@ -10,6 +10,8 @@
 """
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from ..physical.coding import D, COM
 from ...stream         import USBRawSuperSpeedStream
@@ -53,7 +55,7 @@ TS2_SET_DATA = [
 ]
 
 
-class TSBurstDetector(Elaboratable):
+class TSBurstDetector(wiring.Component):
     """ Simple Training Set detector; capable of detecting basic training sets.
 
     Parameters
@@ -70,11 +72,10 @@ class TSBurstDetector(Elaboratable):
         self._detection_threshold = sets_in_burst
         self._include_config      = include_config
 
-        #
-        # I/O port
-        #
-        self.sink                 = USBRawSuperSpeedStream()
-        self.detected             = Signal()
+        super().__init__({
+            "sink":      In(USBRawSuperSpeedStream.Signature()),
+            "detected":  Out(1),
+        })
 
         if self._include_config:
             self.hot_reset            = Signal()
@@ -186,7 +187,7 @@ class TSBurstDetector(Elaboratable):
 
 
 
-class TSEmitter(Elaboratable):
+class TSEmitter(wiring.Component):
     """ Training Set Emitter
 
     Generic Training Sequence Ordered Set generator.
@@ -202,13 +203,12 @@ class TSEmitter(Elaboratable):
         self._total_to_transmit = transmit_burst_length
         self._include_config    = include_config
 
-        #
-        # I/O port
-        #
-        self.source            = USBRawSuperSpeedStream()
+        super().__init__({
+            "source":  Out(USBRawSuperSpeedStream.Signature()),
 
-        self.start             = Signal()
-        self.done              = Signal()
+            "start":   In(1),
+            "done":    Out(1),
+        })
 
         if self._include_config:
             self.request_hot_reset      = Signal()
@@ -283,7 +283,7 @@ class TSEmitter(Elaboratable):
         return m
 
 
-class TSTransceiver(Elaboratable):
+class TSTransceiver(wiring.Component):
     """Training Sequence Unit
 
     Detect/generate the Training Sequence Ordered Sets required for a USB3.0 link with simple
@@ -291,32 +291,31 @@ class TSTransceiver(Elaboratable):
     """
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.sink       = USBRawSuperSpeedStream()
-        self.source     = USBRawSuperSpeedStream()
+        super().__init__({
+            "sink":                     In(USBRawSuperSpeedStream.Signature()),
+            "source":                   Out(USBRawSuperSpeedStream.Signature()),
 
-        # Detectors
-        self.tseq_detected         = Signal() # o
-        self.ts1_detected          = Signal() # o
-        self.inverted_ts1_detected = Signal() # o
-        self.ts2_detected          = Signal() # o
+            # Detectors
+            "tseq_detected":            Out(1),
+            "ts1_detected":             Out(1),
+            "inverted_ts1_detected":    Out(1),
+            "ts2_detected":             Out(1),
 
-        self.hot_reset_requested   = Signal()
-        self.loopback_requested    = Signal()
-        self.no_scrambling_requested = Signal()
+            "hot_reset_requested":      Out(1),
+            "loopback_requested":       Out(1),
+            "no_scrambling_requested":  Out(1),
 
-        # Emitters
-        self.send_tseq_burst       = Signal() # i
-        self.send_ts1_burst        = Signal() # i
-        self.send_ts2_burst        = Signal() # i
-        self.transmitting          = Signal() # o
-        self.burst_complete        = Signal() # o
+            # Emitters
+            "send_tseq_burst":          In(1),
+            "send_ts1_burst":           In(1),
+            "send_ts2_burst":           In(1),
+            "transmitting":             Out(1),
+            "burst_complete":           Out(1),
 
-        self.request_hot_reset     = Signal()
-        self.request_loopback      = Signal()
-        self.request_no_scrambling = Signal()
+            "request_hot_reset":        In(1),
+            "request_loopback":         In(1),
+            "request_no_scrambling":    In(1),
+        })
 
 
     def elaborate(self, platform):

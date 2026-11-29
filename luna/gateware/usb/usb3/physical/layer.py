@@ -8,6 +8,8 @@
 import logging
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.fifo import AsyncFIFOBuffered
 
 from ....interface.pipe import TXDeemphMode
@@ -20,7 +22,7 @@ from .ctc        import CTCSkipInserter, CTCSkipRemover
 from .coding     import SKP
 from .alignment  import RxWordAligner, RxPacketAligner
 
-class USB3PhysicalLayer(Elaboratable):
+class USB3PhysicalLayer(wiring.Component):
     """ Abstraction encapsulating the USB3 physical layer hardware.
 
     Performs the lowest-level PHY interfacing, including scrambling/descrambling.
@@ -40,54 +42,53 @@ class USB3PhysicalLayer(Elaboratable):
         self._phy = phy
         self._sync_frequency = sync_frequency
 
-        #
-        # I/O port
-        #
 
         # Data streams.
-        self.sink                       = USBRawSuperSpeedStream()
-        self.source                     = USBRawSuperSpeedStream()
+        super().__init__({
+            "sink":                      In(USBRawSuperSpeedStream.Signature()),
+            "source":                    Out(USBRawSuperSpeedStream.Signature()),
 
-        # Raw source (never descrambled; for reset detection).
-        self.raw_source                 = USBRawSuperSpeedStream()
+            # Raw source (never descrambled; for reset detection).
+            "raw_source":                Out(USBRawSuperSpeedStream.Signature()),
 
-        # Physical link state.
-        self.ready                      = Signal()
-        self.engage_terminations        = Signal()
-        self.tx_deemph                  = Signal(TXDeemphMode)
-        self.tx_electrical_idle         = Signal()
-        self.tx_ones_zeros              = Signal()
-        self.invert_rx_polarity         = Signal()
-        self.train_equalizer            = Signal()
-        self.vbus_present               = Signal()
+            # Physical link state.
+            "ready":                     Out(1),
+            "engage_terminations":       In(1),
+            "tx_deemph":                 In(TXDeemphMode),
+            "tx_electrical_idle":        In(1),
+            "tx_ones_zeros":             In(1),
+            "invert_rx_polarity":        In(1),
+            "train_equalizer":           In(1),
+            "vbus_present":              Out(1),
 
-        # Scrambling control.
-        self.enable_scrambling          = Signal()
+            # Scrambling control.
+            "enable_scrambling":         In(1),
 
-        # Link partner detection.
-        self.perform_rx_detection       = Signal()
-        self.link_partner_detected      = Signal()
-        self.no_link_partner_detected   = Signal()
+            # Link partner detection.
+            "perform_rx_detection":      In(1),
+            "link_partner_detected":     Out(1),
+            "no_link_partner_detected":  In(1),
 
-        # LFPS control / detection.
-        self.send_lfps_polling          = Signal()
-        self.send_lfps_wake             = Signal()  # Continuous LFPS (U3 wakeup handshake).
-        self.loopback                   = Signal()  # Act as a loopback slave (LTSSM Loopback).
-        self.lfps_signaling_present     = Signal()  # LFPS being received (raw).
-        self.lfps_cycles_sent           = Signal(16)
+            # LFPS control / detection.
+            "send_lfps_polling":         In(1),
+            "send_lfps_wake":            In(1),                  # Continuous LFPS (U3 wakeup handshake).
+            "loopback":                  In(1),                  # Act as a loopback slave (LTSSM Loopback).
+            "lfps_signaling_present":    Out(1),                 # LFPS being received (raw).
+            "lfps_cycles_sent":          Out(16),
 
-        self.lfps_ping_detected         = Signal()
-        self.lfps_polling_detected      = Signal()
-        self.lfps_reset_detected        = Signal()
+            "lfps_ping_detected":        Out(1),
+            "lfps_polling_detected":     Out(1),
+            "lfps_reset_detected":       Out(1),
 
-        # SKP insertion control.
-        self.can_send_skp               = Signal()
-        self.skp_pending                = Signal() # Output: SKPs are due; send logical idle soon.
-        self.skip_removed               = Signal()
+            # SKP insertion control.
+            "can_send_skp":              In(1),
+            "skp_pending":               Out(1),                 # Output: SKPs are due; send logical idle soon.
+            "skip_removed":              Out(1),
 
-        # Debug signaling.
-        self.ctc_bytes_in_buffer        = Signal(range(9))
-        self.alignment_offset           = Signal(range(4))
+            # Debug signaling.
+            "ctc_bytes_in_buffer":       Out(range(9)),
+            "alignment_offset":          Out(range(4)),
+        })
 
 
     def elaborate(self, platform):

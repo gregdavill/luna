@@ -18,11 +18,13 @@ It's up to us to insert and remove additional ordered sets.
 """
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from .coding import SKP, stream_word_matches_symbol
 from ...stream import USBRawSuperSpeedStream
 
-class CTCSkipRemover(Elaboratable):
+class CTCSkipRemover(wiring.Component):
     """ Clock Tolerance Compensation (CTC) receive buffer gateware.
 
     It's functionally impossible to precisely synchronize the clocks for two independent
@@ -53,14 +55,13 @@ class CTCSkipRemover(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.sink            = USBRawSuperSpeedStream()
-        self.source          = USBRawSuperSpeedStream()
+        super().__init__({
+            "sink":            In(USBRawSuperSpeedStream.Signature()),
+            "source":          Out(USBRawSuperSpeedStream.Signature()),
 
-        self.skip_removed    = Signal()
-        self.bytes_in_buffer = Signal(range(len(self.sink.ctrl) + 1))
+            "skip_removed":    Out(1),
+            "bytes_in_buffer": Out(range(4 + 1)),    # (Of the sink's 4 words.)
+        })
 
 
     def elaborate(self, platform):
@@ -215,7 +216,7 @@ class CTCSkipRemover(Elaboratable):
         return m
 
 
-class CTCSkipInserter(Elaboratable):
+class CTCSkipInserter(wiring.Component):
     """ Clock Tolerance Compensation (CTC) Skip insertion gateware.
 
     See the ``CTCSkipRemover`` for a description of CTC and its general operation.
@@ -246,15 +247,14 @@ class CTCSkipInserter(Elaboratable):
     SKIP_BYTE_LIMIT = 354
 
     def __init__(self):
-        #
-        # I/O port
-        #
-        self.sink          = USBRawSuperSpeedStream()
-        self.source        = USBRawSuperSpeedStream()
+        super().__init__({
+            "sink":           In(USBRawSuperSpeedStream.Signature()),
+            "source":         Out(USBRawSuperSpeedStream.Signature()),
 
-        self.can_send_skip = Signal()
-        self.sending_skip  = Signal()
-        self.skip_pending  = Signal() # Output: a pair of SKP ordered sets is due (send idle).
+            "can_send_skip":  In(1),
+            "sending_skip":   Out(1),
+            "skip_pending":   Out(1),                 # Output: a pair of SKP ordered sets is due (send idle).
+        })
 
 
     def elaborate(self, platform):

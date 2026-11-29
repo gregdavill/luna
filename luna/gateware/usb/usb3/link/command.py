@@ -11,13 +11,15 @@ import operator
 from enum import IntEnum
 
 from amaranth          import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from .crc              import compute_usb_crc5
 from ..physical.coding import SLC, EPF, stream_matches_symbols, get_word_for_symbols
 from ...stream         import USBRawSuperSpeedStream
 
 
-class LinkCommandDetector(Elaboratable):
+class LinkCommandDetector(wiring.Component):
     """ USB3 Link Command Detector.
 
     This module detects USB3 link commands as they're received on the bus.
@@ -45,19 +47,18 @@ class LinkCommandDetector(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.sink = USBRawSuperSpeedStream()
+        super().__init__({
+            "sink":           In(USBRawSuperSpeedStream.Signature()),
 
-        # Link command information.
-        self.command       = Signal(4)
-        self.command_class = Signal(2)
-        self.command_type  = Signal(2)
-        self.subtype       = Signal(4)
+            # Link command information.
+            "command":        Out(4),
+            "command_class":  Out(2),
+            "command_type":   Out(2),
+            "subtype":        Out(4),
 
-        # Status strobes.
-        self.new_command   = Signal()
+            # Status strobes.
+            "new_command":    Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -126,7 +127,7 @@ class LinkCommandDetector(Elaboratable):
 
 
 
-class LinkCommandGenerator(Elaboratable):
+class LinkCommandGenerator(wiring.Component):
     """ USB3 Link Command Generator.
 
     This module generates link commands on the USB3 bus.
@@ -151,18 +152,17 @@ class LinkCommandGenerator(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.source = USBRawSuperSpeedStream()
+        super().__init__({
+            "source":    Out(USBRawSuperSpeedStream.Signature()),
 
-        # Link command information.
-        self.command    = Signal(4)
-        self.subtype    = Signal(4)
+            # Link command information.
+            "command":   In(4),
+            "subtype":   In(4),
 
-        # Control inputs.
-        self.generate   = Signal()
-        self.done       = Signal()
+            # Control inputs.
+            "generate":  In(1),
+            "done":      Out(1),
+        })
 
 
     def elaborate(self, platform):

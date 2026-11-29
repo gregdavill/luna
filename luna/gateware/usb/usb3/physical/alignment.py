@@ -9,12 +9,14 @@
 """ Code for USB3 physical-layer encoding. """
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from .coding   import COM, SHP, SLC, EPF, get_word_for_symbols
 from ...stream import USBRawSuperSpeedStream
 
 
-class RxWordAligner(Elaboratable):
+class RxWordAligner(wiring.Component):
     """ Receiver word alignment.
 
     Uses the location of COM signals in the data stream to re-position data so that the
@@ -23,16 +25,15 @@ class RxWordAligner(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
 
         # Inputs and outputs.
-        self.sink      = USBRawSuperSpeedStream()
-        self.source    = USBRawSuperSpeedStream()
+        super().__init__({
+            "sink":              In(USBRawSuperSpeedStream.Signature()),
+            "source":            Out(USBRawSuperSpeedStream.Signature()),
 
-        # Debug signals
-        self.alignment_offset = Signal(range(4))
+            # Debug signals
+            "alignment_offset":  Out(range(4)),
+        })
 
 
     @staticmethod

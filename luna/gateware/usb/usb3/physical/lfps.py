@@ -29,6 +29,8 @@ and to detect RX electrical idle.
 from math import ceil
 
 from amaranth         import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.cdc import FFSynchronizer
 
 from ....utils       import rising_edge_detected
@@ -83,7 +85,7 @@ _ResetLFPS         = LFPS(burst=_ResetLFPSBurst)
 # the actual 10-50 MHz LFPS clock, delegating that to the PHY.
 #
 
-class LFPSDetector(Elaboratable):
+class LFPSDetector(wiring.Component):
     """ LFPS Signaling Detector
 
     Compares received (and demodulated) LFPS signaling with a specified pattern.
@@ -100,11 +102,10 @@ class LFPSDetector(Elaboratable):
         self._pattern              = lfps_pattern
         self._clock_frequency      = ss_clk_frequency
 
-        #
-        # I/O port
-        #
-        self.signaling_received = Signal() # i
-        self.detect             = Signal() # o
+        super().__init__({
+            "signaling_received":  In(1),                  # i
+            "detect":              Out(1),                 # o
+        })
 
 
     def elaborate(self, platform):
@@ -208,7 +209,7 @@ class LFPSDetector(Elaboratable):
 
 
 
-class LFPSGenerator(Elaboratable):
+class LFPSGenerator(wiring.Component):
     """ LFPS Signaling Generator
 
     Transmits (to be modulated) LFPS signaling that follows a specified pattern.
@@ -233,10 +234,12 @@ class LFPSGenerator(Elaboratable):
         #
         # I/O ports
         #
-        self.generate               = Signal() # i
-        self.completed              = Signal() # o
-        self.drive_electrical_idle  = Signal() # o
-        self.send_signaling         = Signal() # o
+        super().__init__({
+            "generate":               In(1),                  # i
+            "completed":              Out(1),                 # o
+            "drive_electrical_idle":  Out(1),                 # o
+            "send_signaling":         Out(1),                 # o
+        })
 
 
     def elaborate(self, platform):
@@ -281,7 +284,7 @@ class LFPSGenerator(Elaboratable):
         return m
 
 
-class LFPSTransceiver(Elaboratable):
+class LFPSTransceiver(wiring.Component):
     """ Low-Frequency Periodic Signaling (LFPS) Transciever
 
     Transmits and receives the LPFS sequences required for a USB 3.0 link.
@@ -313,20 +316,22 @@ class LFPSTransceiver(Elaboratable):
         #
         # I/O ports
         #
-        self.drive_electrical_idle = Signal() # o
-        self.send_signaling        = Signal() # o
-        self.signaling_received    = Signal() # i
+        super().__init__({
+            "drive_electrical_idle":  Out(1),
+            "send_signaling":         Out(1),
+            "signaling_received":     In(1),
 
-        # LFPS burst generation
-        self.send_polling          = Signal() # i
-        self.send_wake             = Signal() # i: continuous LFPS while high (U3 wakeup handshake)
-        self.signaling_present     = Signal() # o: LFPS being received (raw)
-        self.cycles_sent           = Signal(16) # o
+            # LFPS burst generation
+            "send_polling":           In(1),
+            "send_wake":              In(1),                  # i: continuous LFPS while high (U3 wakeup handshake)
+            "signaling_present":      Out(1),                 # o: LFPS being received (raw)
+            "cycles_sent":            Out(16),
 
-        # LFPS burst reception
-        self.polling_detected      = Signal() # o
-        self.ping_detected         = Signal() # o
-        self.reset_detected        = Signal() # o
+            # LFPS burst reception
+            "polling_detected":       Out(1),
+            "ping_detected":          Out(1),
+            "reset_detected":         Out(1),
+        })
 
 
     def elaborate(self, platform):

@@ -11,6 +11,8 @@ the link layer; and the generation of our packets is handled by our endpoint.
 """
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from usb_protocol.types.superspeed import HeaderPacketType
 
 from ..link.header import HeaderQueue
@@ -19,7 +21,7 @@ from ...stream     import SuperSpeedStreamInterface
 from ...request    import SetupPacket
 
 
-class DataHeaderReceiver(Elaboratable):
+class DataHeaderReceiver(wiring.Component):
     """ Gateware that handles received Data Header packets.
 
     Attributes
@@ -30,10 +32,9 @@ class DataHeaderReceiver(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.header_sink   = HeaderQueue()
+        super().__init__({
+            "header_sink":  In(HeaderQueue.Signature()),
+        })
 
 
     def elaborate(self, platform):
