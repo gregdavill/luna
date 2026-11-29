@@ -30,7 +30,9 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
     This endpoint interface will automatically generate ZLPs when a stream packet would end without
     a short data packet. If the stream's ``last`` signal is tied to zero, then a continuous stream of
     maximum-length-packets will be sent with no inserted ZLPs; assert ``last`` when the data runs out
-    (e.g. on idle) so that the host's transfer completes.
+    (e.g. on idle) so that the host's transfer completes. With ``end``, a transfer can also be ended
+    after its data: an ``end`` beat, which carries no data, sends the packet being filled as a short
+    packet, or a ZLP if it's empty (after a full packet, or for a transfer with no data).
 
     Bursting [USB3.2r1: 8.10.2, 8.12.1.2]: the host's ACK TPs carry the sequence number it expects
     next (acknowledging every packet before it) and the number of packets it can accept from there
@@ -63,6 +65,9 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
         Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
         :class:`~luna.gateware.stream.future.Packet` payloads, with a 4-bit ``mask`` of the valid bytes
         in place of the LUNA stream's 4-bit ``valid``.
+    end: bool
+        With ``stream_api="amaranth"``: whether the payload has an ``end`` flag, for ``end`` beats
+        (``mask`` clear).
     """
 
     SEQUENCE_NUMBER_BITS = 5
@@ -86,8 +91,9 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
         ("halted", 1),
     ]
 
-    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1, stream_api="luna"):
+    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1, stream_api="luna", end=False):
         self._stream_api      = stream_api
+        self._end             = end
         if max_burst not in (1, 2, 4, 8, 16):
             raise ValueError(f"max_burst must be 1, 2, 4, 8 or 16, not {max_burst}")
         if max_packet_size % 4:
@@ -99,7 +105,7 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
 
         super().__init__({
             "stream":                stream_port(In, stream_api=stream_api, luna_signature=SuperSpeedStreamInterface.Signature(),
-                                                 payload_width=32, valid_width=4),
+                                                 payload_width=32, valid_width=4, end=end),
             "interface":             In(SuperSpeedEndpointInterface.Signature()),
 
             "debug_events":          Out(len(self.DEBUG_EVENTS)),
@@ -115,7 +121,8 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
         interface      = unflipped(self.interface)  # (From the protocol layer's point of view.)
         handshakes_in  = interface.handshakes_in
         handshakes_out = interface.handshakes_out
-        in_stream      = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=32, valid_width=4)
+        in_stream      = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=32, valid_width=4,
+                                     end=self._end)
         out_stream     = interface.tx
 
         # Our halt and sequence reset state [USB3.2r1: 9.4.5]. A sequence reset restarts at zero, as
@@ -174,9 +181,23 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
                 with m.Case(pattern):
                     m.d.comb += in_bytes.eq(count)
         new_bytes = Signal(range(MPS + 4 + 1))
+
+        # A word we take is written to the packet being filled; the packet completes when it's
+        # full, or the transfer ends: with `last`, or, with `end`, an `end` beat, which carries no
+        # data (and completes the packet as it is: a ZLP if it's empty).
+        write_en  = in_stream.valid.any() & in_stream.ready
+        taken     = write_port.en
+        completes = in_stream.last | (new_bytes == MPS)
+        length    = new_bytes
+        if self._end:
+            write_en  = write_en & ~in_stream.end
+            taken     = taken | (in_stream.end & in_stream.ready)
+            completes = completes | in_stream.end
+            length    = Mux(in_stream.end, fill_bytes, new_bytes)
+
         m.d.comb += [
             in_stream.ready     .eq(can_fill & (fill_bytes + 4 <= MPS)),
-            write_port.en       .eq(in_stream.valid.any() & in_stream.ready),
+            write_port.en       .eq(write_en),
             write_port.addr     .eq(Cat(fill_bytes[2:2 + WORD_BITS], slot(fill_seq))),
             write_port.data     .eq(in_stream.payload),
             new_bytes           .eq(fill_bytes + in_bytes),
@@ -184,11 +205,11 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
 
         with m.If(reset):
             m.d.ss += [fill_seq.eq(0), fill_bytes.eq(0), zlp_pending.eq(0)]
-        with m.Elif(write_port.en):
-            with m.If(in_stream.last | (new_bytes == MPS)):
+        with m.Elif(taken):
+            with m.If(completes):
                 # Packet complete.
                 m.d.ss += [
-                    lengths[slot(fill_seq)]  .eq(new_bytes),
+                    lengths[slot(fill_seq)]  .eq(length),
                     fill_seq                 .eq(fill_seq + 1),
                     fill_bytes               .eq(0),
                     zlp_pending              .eq(in_stream.last & (new_bytes == MPS)),

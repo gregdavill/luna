@@ -21,8 +21,15 @@ MPS = 1024
 class Bench:
     """ Per-cycle models of the endpoint's surroundings; a `host(bench, cycle)` callable decides
     the ACKs. """
-    def __init__(self, *, max_burst=4, backpressure=0.0, source_words=None, last_at=None, seed=1):
-        self.dut = SuperSpeedStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS, max_burst=max_burst)
+    def __init__(self, *, max_burst=4, backpressure=0.0, source_words=None, last_at=None, seed=1, script=None):
+        # `script`: instead of the counter stream, these (data, mask, last, end) beats, on an
+        # Amaranth stream with `end`.
+        self.script = script
+        if script is None:
+            self.dut = SuperSpeedStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS, max_burst=max_burst)
+        else:
+            self.dut = SuperSpeedStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS, max_burst=max_burst,
+                                                  stream_api="amaranth", end=True)
         self.rng = random.Random(seed)
         self.backpressure = backpressure
         self.source_words = source_words      # None: endless counter stream
@@ -41,11 +48,21 @@ class Bench:
         iface = dut.interface
         self.ctx = ctx                         # (for hosts that drive the endpoint state)
         for cycle in range(cycles):
-            # Source: counter words.
-            more = self.source_enabled and (self.source_words is None or self.word < self.source_words)
-            ctx.set(dut.stream.valid, 0b1111 if more else 0)
-            ctx.set(dut.stream.data, self.word)
-            ctx.set(dut.stream.last, int(self.word in self.last_at))
+            if self.script is not None:
+                # Source: the script's beats.
+                more = self.source_enabled and self.word < len(self.script)
+                data, mask, last, end = self.script[self.word] if more else (0, 0, 0, 0)
+                ctx.set(dut.stream.valid, int(more))
+                ctx.set(dut.stream.p.data, data)
+                ctx.set(dut.stream.p.mask, mask)
+                ctx.set(dut.stream.p.last, last)
+                ctx.set(dut.stream.p.end, end)
+            else:
+                # Source: counter words.
+                more = self.source_enabled and (self.source_words is None or self.word < self.source_words)
+                ctx.set(dut.stream.valid, 0b1111 if more else 0)
+                ctx.set(dut.stream.data, self.word)
+                ctx.set(dut.stream.last, int(self.word in self.last_at))
             # Transmitter model: idle 2 cycles after a packet; back-pressure.
             ready = int(self.rng.random() >= self.backpressure)
             ctx.set(iface.tx.ready, ready)
@@ -120,6 +137,33 @@ def check_stream(packets, first_word=0):
         assert data == list(range(word, word + len(data))), f"packet {i}: data discontinuity"
         assert length == 4 * len(data)
         word += len(data)
+
+
+def script_packets(script):
+    """ The (data words, length) of the packets a script's beats are sent in. """
+    packets, words, length = [], [], 0
+    for data, mask, last, end in script:
+        if end:
+            packets.append((words, length))
+            words, length = [], 0
+            continue
+        words.append(data)
+        length += bin(mask).count("1")
+        if length == MPS:
+            packets.append((words, length))
+            words, length = [], 0
+            if last:
+                packets.append(([], 0))
+        elif last:
+            packets.append((words, length))
+            words, length = [], 0
+    return packets
+
+
+def word(value, mask=0b1111, last=0):
+    return (value, mask, last, 0)
+
+END = (0, 0, 0, 1)
 
 
 class SlidingHost:
@@ -240,6 +284,21 @@ class SuperSpeedStreamInEndpointTest(unittest.TestCase):
         pkts = bench.packets
         self.assertTrue(pkts[0][2] == MPS and pkts[0][0] == 0)
         self.assertEqual(pkts[1], (1, [], 0), pkts[1][:1] + (pkts[1][2],))
+
+    def test_end_beats(self):
+        # With `end`: a short packet, a full packet and a ZLP, a ZLP alone (an empty transfer), a
+        # short packet ended by `last` (two lanes in its last word), and a ZLP after it.
+        script = [word(0x100 + i) for i in range(10)] + [END] + \
+                 [word(0x200 + i) for i in range(256)] + [END] + [END] + \
+                 [word(0x300), word(0x301), word(0x302, mask=0b0011, last=1)] + [END]
+        expected = script_packets(script)
+        self.assertEqual([length for _, length in expected], [40, MPS, 0, 0, 10, 0])
+        for backpressure in (0.0, 0.3):
+            with self.subTest(backpressure=backpressure):
+                bench = Bench(max_burst=2, backpressure=backpressure, script=script)
+                simulate(bench, 8000, SlidingHost(nump=2, start=600))
+                self.assertEqual([seq for seq, _, _ in bench.packets], list(range(len(expected))))
+                self.assertEqual([(data, length) for _, data, length in bench.packets], expected)
 
     def test_halt_stall_and_sequence_reset(self):
         # Halted (SetFeature(ENDPOINT_HALT)) during a stream: no new packets; the next request, once
