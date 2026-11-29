@@ -155,9 +155,9 @@ class AdapterTest(unittest.TestCase):
 class EndpointStreamAPITest(unittest.TestCase):
     """ Endpoints with stream_api="amaranth" have Amaranth stream ports that connect to Amaranth streams. """
 
-    def connect_to(self, endpoint, name, *, lanes=1, width=8):
+    def connect_to(self, endpoint, name, *, lanes=1, width=8, end=False):
         port   = getattr(endpoint, name)
-        shape  = Packet(unsigned(width), mask=lanes if lanes > 1 else None)
+        shape  = Packet(unsigned(width), mask=lanes if lanes > 1 else None, end=end)
         into   = isinstance(port, wiring.FlippedInterface)
 
         class Peer(wiring.Component):
@@ -195,6 +195,13 @@ class EndpointStreamAPITest(unittest.TestCase):
         self.connect_to(device, "rx")
         device = USBSerialDevice(bus=UTMIInterface(), idVendor=0x1209, idProduct=1, stream_api="amaranth")
         self.connect_to(device, "tx")
+
+    def test_out_endpoints_with_end(self):
+        from luna.gateware.usb.usb2.endpoints.stream import USBStreamOutEndpoint
+        self.connect_to(USBStreamOutEndpoint(endpoint_number=1, max_packet_size=64, stream_api="amaranth",
+            end=True), "stream", end=True)
+        with self.assertRaises(ValueError):
+            USBStreamOutEndpoint(endpoint_number=1, max_packet_size=64, end=True)
 
     def test_luna_is_the_default(self):
         from luna.gateware.usb.usb2.endpoints.stream import USBStreamInEndpoint

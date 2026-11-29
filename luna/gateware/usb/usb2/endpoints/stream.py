@@ -293,7 +293,11 @@ class USBStreamOutEndpoint(wiring.Component):
     Attributes
     ----------
     stream: StreamInterface, output stream
-        Full-featured stream interface that carries the data we've received from the host.
+        Full-featured stream interface that carries the data we've received from the host. ``first``
+        is asserted with the first byte of each transfer, and ``last`` with the last byte of a short
+        packet, which ends a transfer. A transfer that ends on a packet boundary ends with a
+        zero-length packet, which carries no byte to mark; with ``end``, it puts an ``end`` beat on
+        the stream. (One that ends on a packet boundary without a ZLP can't be seen.)
     interface: EndpointInterface
         Communications link to our USB device.
 
@@ -310,17 +314,22 @@ class USBStreamOutEndpoint(wiring.Component):
     stream_api: "luna" or "amaranth"
         Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
         :class:`~luna.gateware.stream.future.Packet` payloads (``first``, ``last`` and ``data``).
+    end: bool
+        With ``stream_api="amaranth"``: whether the payload has an ``end`` flag. Each zero-length
+        packet received is then delivered, in order with the data, as a transfer with ``end`` set
+        and no data (``first`` and ``last`` are clear), which ends the host's transfer.
     """
 
 
-    def __init__(self, *, endpoint_number, max_packet_size, buffer_size=None, stream_api="luna"):
+    def __init__(self, *, endpoint_number, max_packet_size, buffer_size=None, stream_api="luna", end=False):
         self._endpoint_number = endpoint_number
         self._max_packet_size = max_packet_size
         self._stream_api      = stream_api
+        self._end             = end
         self._buffer_size = buffer_size if (buffer_size is not None) else (self._max_packet_size * 2 - 1)
 
         super().__init__({
-            "stream":    stream_port(Out, stream_api=stream_api),
+            "stream":    stream_port(Out, stream_api=stream_api, end=end),
             "interface": In(EndpointInterface.Signature()),
         })
 
@@ -328,7 +337,7 @@ class USBStreamOutEndpoint(wiring.Component):
     def elaborate(self, platform):
         m = Module()
 
-        stream    = luna_stream(m, self.stream, stream_api=self._stream_api)
+        stream    = luna_stream(m, self.stream, stream_api=self._stream_api, end=self._end)
         interface = unflipped(self.interface)  # (From the device's point of view.)
         tokenizer = interface.tokenizer
 
@@ -373,7 +382,9 @@ class USBStreamOutEndpoint(wiring.Component):
         rx_last  = boundary_detector.last
 
         # Create a Rx FIFO.
-        m.submodules.fifo = fifo = TransactionalizedFIFO(width=10, depth=self._buffer_size, name="rx_fifo", domain="usb")
+        # Each entry is a byte and its `last` and `first` flags; with `end`, also an `end` flag.
+        m.submodules.fifo = fifo = TransactionalizedFIFO(width=11 if self._end else 10, depth=self._buffer_size,
+            name="rx_fifo", domain="usb")
 
 
         #
@@ -406,17 +417,39 @@ class USBStreamOutEndpoint(wiring.Component):
         zlp_accepted             = targeting_endpoint & interface.rx_complete & ~packet_has_data & \
                                    okay_to_receive & ~overflow
 
+        # We write each byte of an accepted packet to our FIFO, and keep the packet if it finishes
+        # with a valid CRC and no overflow.
+        data_write               = okay_to_receive & rx.next & rx.valid & ~fifo.full
+        write_en                 = data_write
+        write_commit             = targeting_endpoint & boundary_detector.complete_out & ~overflow
+        last_flag                = rx_last & ~full_packet
+        first_flag               = rx_first & ~transfer_active
+
+        if self._end:
+            # A zero-length packet we accept writes an `end` entry, committed on the next cycle (a
+            # commit takes the writes made before its cycle).
+            end_written = Signal()
+            m.d.usb += end_written.eq(zlp_accepted)
+            m.d.comb += fifo.write_data[10].eq(zlp_accepted)
+            write_en     = write_en | zlp_accepted
+            write_commit = write_commit | end_written
+            last_flag    = last_flag & ~zlp_accepted
+            first_flag   = first_flag & ~zlp_accepted
+
+            # The entry's `end` flag goes out with it.
+            m.d.comb += stream.end.eq(fifo.read_data[10])
+
         m.d.comb += [
 
             # We'll always populate our FIFO directly from the receive stream; but we'll also include our
             # "short packet detected" signal, as this indicates that we're detecting the last byte of a transfer.
             fifo.write_data[0:8] .eq(rx.payload),
-            fifo.write_data[8]   .eq(rx_last & ~full_packet),
-            fifo.write_data[9]   .eq(rx_first & ~transfer_active),
-            fifo.write_en        .eq(okay_to_receive & rx.next & rx.valid & ~fifo.full),
+            fifo.write_data[8]   .eq(last_flag),
+            fifo.write_data[9]   .eq(first_flag),
+            fifo.write_en        .eq(write_en),
 
             # We'll keep data if our packet finishes with a valid CRC and no overflow; and discard it otherwise.
-            fifo.write_commit    .eq(targeting_endpoint & boundary_detector.complete_out & ~overflow),
+            fifo.write_commit    .eq(write_commit),
             fifo.write_discard   .eq(targeting_endpoint & (boundary_detector.invalid_out | (boundary_detector.complete_out & overflow))),
 
             # We'll ACK each packet if it's received correctly; _or_ if we skipped the packet
@@ -453,7 +486,7 @@ class USBStreamOutEndpoint(wiring.Component):
         ]
 
         # Count bytes in packet.
-        with m.If(fifo.write_en):
+        with m.If(data_write):
             m.d.usb += rx_cnt.eq(rx_cnt + 1)
 
             # Set the transfer active flag depending on whether this is a full packet.

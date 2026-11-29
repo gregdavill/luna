@@ -116,3 +116,86 @@ class USBStreamOutEndpointFramingTest(OutPacketsMixin, LunaUSBGatewareTestCase):
         toggle = yield from self.send_transfer(list(range(10)), toggle)
         beats = yield from self.drain()
         self.assertEqual(flags(beats), [(0, 1, 0), (73, 0, 1)])
+
+
+class USBStreamOutEndpointEndTest(OutPacketsMixin, LunaUSBGatewareTestCase):
+    """ With `end`, each ZLP puts an `end` transfer on the (Amaranth) stream. """
+    FRAGMENT_UNDER_TEST = USBStreamOutEndpoint
+    FRAGMENT_ARGUMENTS  = {'endpoint_number': 1, 'max_packet_size': 64, 'buffer_size': 512,
+                           'stream_api': "amaranth", 'end': True}
+
+    def beat(self):
+        p = self.dut.stream.p
+        return ((yield p.data), (yield p.first), (yield p.last), (yield p.end))
+
+    def ends(self, beats):
+        return [i for i, (*_, end) in enumerate(beats) if end]
+
+    @usb_domain_test_case
+    def test_zlp_ends_transfer(self):
+        toggle = yield from self.send_transfer(list(range(64)), 0, zlp=True)
+        toggle = yield from self.send_transfer(list(range(10)), toggle)
+        beats = yield from self.drain()
+        self.assertEqual(len(beats), 64 + 1 + 10)
+        self.assertEqual(self.ends(beats), [64])
+        self.assertEqual(beats[64][1:], (0, 0, 1), "an end beat has no first or last")
+        self.assertEqual(flags(beats), [(0, 1, 0), (65, 1, 0), (74, 0, 1)])
+        self.assertEqual([b[0] for b in beats[:64]] + [b[0] for b in beats[65:]], list(range(64)) + list(range(10)))
+
+    @usb_domain_test_case
+    def test_empty_transfer(self):
+        toggle = yield from self.send_transfer(list(range(5)), 0)
+        toggle = yield from self.send_transfer([], toggle)
+        toggle = yield from self.send_transfer(list(range(5)), toggle)
+        beats = yield from self.drain()
+        self.assertEqual(self.ends(beats), [5])
+        self.assertEqual(flags(beats), [(0, 1, 0), (4, 0, 1), (6, 1, 0), (10, 0, 1)])
+
+    @usb_domain_test_case
+    def test_short_packet_has_no_end(self):
+        yield from self.send_transfer(list(range(100)), 0)
+        beats = yield from self.drain()
+        self.assertEqual(self.ends(beats), [])
+        self.assertEqual(flags(beats), [(0, 1, 0), (99, 0, 1)])
+
+    @usb_domain_test_case
+    def test_repeated_zlp(self):
+        # The host didn't see our ACK and sends the ZLP again, with the same toggle: we ACK it
+        # again without taking it [USB2.0: 8.6.3], so it ends the transfer once.
+        self.assertEqual((yield from self.send_packet(list(range(64)), 0)), (1, 0))
+        self.assertEqual((yield from self.send_packet([], 1)), (1, 0))
+        self.assertEqual((yield from self.send_packet([], 1)), (1, 0))
+        beats = yield from self.drain()
+        self.assertEqual(self.ends(beats), [64])
+
+    @usb_domain_test_case
+    def test_bad_zlp(self):
+        # A ZLP with a CRC error isn't taken.
+        yield from self.send_packet([], 0, crc_ok=False)
+        self.assertEqual((yield from self.drain()), [])
+
+    @usb_domain_test_case
+    def test_zlp_without_room(self):
+        # A ZLP is NAK'd like any packet when there's no room for a full one; its retry is taken.
+        toggle = 0
+        for _ in range(8):     # fills the 512-byte buffer: no room for a packet
+            toggle = yield from self.send_transfer(list(range(64)), toggle)
+        self.assertEqual((yield from self.send_packet([], toggle)), (0, 1), "ZLP taken without room")
+        self.assertEqual(len((yield from self.drain(cycles=600))), 512)
+        self.assertEqual((yield from self.send_packet([], toggle)), (1, 0))
+        self.assertEqual(self.ends((yield from self.drain())), [0])
+
+    @usb_domain_test_case
+    def test_end_held_until_ready(self):
+        stream = self.dut.stream
+        yield from self.send_transfer([], 0)
+        yield stream.ready.eq(0)
+        for _ in range(10):
+            yield
+            self.assertEqual(((yield stream.valid), (yield stream.p.end)), (1, 1))
+        yield stream.ready.eq(1)
+        yield
+        yield stream.ready.eq(0)
+        yield
+        yield
+        self.assertEqual((yield stream.valid), 0, "end beat delivered more than once")
