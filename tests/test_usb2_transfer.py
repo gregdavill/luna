@@ -212,6 +212,49 @@ class USBInTransferManagerTest(LunaGatewareTestCase):
 
 
     @usb_domain_test_case
+    def test_in_token_as_packet_completes(self):
+        dut = self.dut
+
+        packet_stream   = dut.packet_stream
+        transfer_stream = dut.transfer_stream
+
+        # Send a short packet, and have it ACK'd...
+        yield transfer_stream.valid.eq(1)
+        for value in [0x11, 0x22]:
+            yield transfer_stream.payload.eq(value)
+            yield
+        yield transfer_stream.payload.eq(0x33)
+        yield transfer_stream.last.eq(1)
+        yield
+        yield transfer_stream.last.eq(0)
+        yield transfer_stream.valid.eq(0)
+
+        yield from self.pulse(dut.tokenizer.ready_for_response)
+        for value in [0x11, 0x22, 0x33]:
+            self.assertEqual((yield packet_stream.payload), value)
+            yield
+        yield from self.pulse(dut.handshakes_in.ack)
+        yield from self.advance_cycles(5)
+
+        # ... then complete another packet, with an IN token in the very next cycle: the packet
+        # should still be sent from its first byte.
+        yield transfer_stream.valid.eq(1)
+        for value in [0xA1, 0xA2, 0xA3, 0xA4]:
+            yield transfer_stream.payload.eq(value)
+            yield
+        yield transfer_stream.payload.eq(0xA5)
+        yield transfer_stream.last.eq(1)
+        yield
+        yield transfer_stream.last.eq(0)
+        yield transfer_stream.valid.eq(0)
+
+        yield from self.pulse(dut.tokenizer.ready_for_response)
+        for value in [0xA1, 0xA2, 0xA3, 0xA4, 0xA5]:
+            self.assertEqual((yield packet_stream.payload), value)
+            yield
+
+
+    @usb_domain_test_case
     def test_discard(self):
         dut = self.dut
 

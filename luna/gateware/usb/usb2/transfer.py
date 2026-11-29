@@ -279,6 +279,11 @@ class USBInTransferManager(wiring.Component):
             with m.State("WAIT_TO_SEND"):
                 m.d.usb += send_position .eq(0),
 
+                # Our memory is read a cycle ahead; so present the packet's first byte now, in case
+                # the IN token comes in this cycle (``send_position`` is still where the previous
+                # packet ended).
+                m.d.comb += buffer_read.addr.eq(0)
+
                 # If discarding data, go back to waiting for new data.
                 with m.If(self.discard):
                     # Undo the data PID toggle.
