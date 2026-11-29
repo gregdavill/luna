@@ -6,16 +6,19 @@
 
 """ Core stream definitions. """
 
-from amaranth         import Elaboratable, Signal, Module
-from ..utils.rec import Record, DIR_FANIN, DIR_FANOUT
+from amaranth          import Elaboratable, Signal, Module
+from amaranth.lib      import wiring
+from amaranth.lib.wiring import In, Out
 
 
-class StreamInterface(Record):
-    """ Simple record implementing a unidirectional data stream.
+class StreamInterface(wiring.PureInterface):
+    """ Simple interface implementing a unidirectional data stream.
 
     This class is similar to LiteX's streams; but instances may be optimized for
     interaction with USB PHYs. Accordingly, some uses may add restrictions; this
     is typically indicated by subclassing this interface.
+
+    Directions are given from the originator's point of view.
 
     Attributes
     -----------
@@ -36,35 +39,68 @@ class StreamInterface(Record):
     ----------
     payload_width: int
         The width of the stream's payload, in bits.
+    valid_width: int
+        The width of the stream's ``valid`` signal.
     extra_fields: list of tuples, optional
-        A flat (non-nested) list of tuples indicating any extra fields present.
-        Similar to a record's layout field; but cannot be nested.
+        A flat (non-nested) list of (name, width) tuples indicating any extra fields present,
+        all driven by the originator.
+    signature: StreamInterface.Signature, optional
+        The signature of the interface; replaces the parameters above.
     """
 
-    def __init__(self, payload_width=8, valid_width=1, extra_fields=None):
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`StreamInterface`, from the originator's point of view. """
+
+        def __init__(self, *, payload_width=8, valid_width=1, extra_fields=()):
+            self._extra_fields = tuple((name, width) for name, width in extra_fields)
+            super().__init__({
+                "valid":    Out(valid_width),
+                "ready":    In(1),
+
+                "first":    Out(1),
+                "last":     Out(1),
+
+                "payload":  Out(payload_width),
+                **{name: Out(width) for name, width in self._extra_fields},
+            })
+
+        @property
+        def extra_fields(self):
+            return self._extra_fields
+
+        def __eq__(self, other):
+            return type(other) is type(self) and other.members == self.members
+
+        def create(self, *, path=None, src_loc_at=0):
+            return StreamInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, payload_width=8, valid_width=1, extra_fields=None, *,
+                 signature=None, path=None, src_loc_at=0):
         """
         Parameter:
             payload_width -- The width of the payload packets.
         """
 
-        # If we don't have any extra fields, use an empty list in its place.
-        if extra_fields is None:
-            extra_fields = []
+        if signature is None:
+            signature = StreamInterface.Signature(payload_width=payload_width, valid_width=valid_width,
+                extra_fields=extra_fields or ())
 
-        # ... store our extra fields...
-        self._extra_fields = extra_fields
+        # ... store the names of our extra fields...
+        self._extra_fields = [name for name, _ in signature.extra_fields]
 
         # ... and create our basic stream.
-        super().__init__([
-            ('valid',    valid_width),
-            ('ready',    1),
+        super().__init__(signature, path=path, src_loc_at=1 + src_loc_at)
 
-            ('first',    1),
-            ('last',     1),
 
-            ('payload',  payload_width),
-            *extra_fields
-        ])
+    @property
+    def data(self):
+        """ Semantic alias for :attr:``payload``.
+
+        In some cases, this makes more sense to write; so we'll allow either.
+        Individual sections of the code base should stick to one or the other (please).
+        """
+        return self.payload
 
 
     def attach(self, interface, omit=None):
@@ -81,10 +117,10 @@ class StreamInterface(Record):
 
         # Create each of our assignments.
         for field in rhs_fields:
-            assignment = interface[field].eq(self[field])
+            assignment = getattr(interface, field).eq(getattr(self, field))
             assignments.append(assignment)
         for field in lhs_fields:
-            assignment = self[field].eq(interface[field])
+            assignment = getattr(self, field).eq(getattr(interface, field))
             assignments.append(assignment)
 
         return assignments
@@ -112,16 +148,3 @@ class StreamInterface(Record):
             core.append(self.ready.eq(interface.ready))
 
         return core
-
-
-
-
-    def __getattr__(self, name):
-
-        # Allow "data" to be a semantic alias for payload.
-        # In some cases, this makes more sense to write; so we'll allow either.
-        # Individual sections of the code base should stick to one or the other (please).
-        if name == 'data':
-            name = "payload"
-
-        return super().__getattr__(name)

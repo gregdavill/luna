@@ -392,7 +392,7 @@ class USBRequestHandlerMultiplexer(Elaboratable):
                 interface.active_config          .eq(shared.active_config),
                 interface.speed                  .eq(shared.speed),
 
-                shared.rx                        .connect(interface.rx),
+                shared.rx                        .stream_eq(interface.rx),
                 interface.rx_ready_for_response  .eq(shared.rx_ready_for_response),
                 interface.rx_invalid             .eq(shared.rx_invalid),
             ]

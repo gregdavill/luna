@@ -322,7 +322,7 @@ class USBDevice(Elaboratable):
             endpoint_collection.active_address         .eq(address),
 
             # Receive interface.
-            receiver.stream                            .connect(endpoint_collection.rx),
+            receiver.stream                            .stream_eq(endpoint_collection.rx),
             endpoint_collection.rx_complete            .eq(receiver.packet_complete),
             endpoint_collection.rx_invalid             .eq(receiver.crc_mismatch),
             endpoint_collection.rx_ready_for_response  .eq(receiver.ready_for_response),

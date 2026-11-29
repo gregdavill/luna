@@ -7,7 +7,8 @@
 """ Core stream definitions. """
 
 from amaranth          import Elaboratable, Signal, Module, DomainRenamer
-from ..utils.rec       import Record, DIR_FANOUT
+from amaranth.lib      import wiring
+from amaranth.lib.wiring import Out
 
 from ..stream          import StreamInterface
 from ..stream.arbiter  import StreamArbiter
@@ -30,6 +31,21 @@ class USBInStreamInterface(StreamInterface):
         ready   | tx_ready
     """
 
+    class Signature(StreamInterface.Signature):
+        """ Signature of a :class:`USBInStreamInterface`, from the originator's point of view. """
+
+        def create(self, *, path=None, src_loc_at=0):
+            return USBInStreamInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, payload_width=8, valid_width=1, extra_fields=None, *,
+                 signature=None, path=None, src_loc_at=0):
+        if signature is None:
+            signature = self.Signature(payload_width=payload_width, valid_width=valid_width,
+                extra_fields=extra_fields or ())
+        super().__init__(signature=signature, path=path, src_loc_at=1 + src_loc_at)
+
+
     def bridge_to(self, utmi_tx):
         """ Generates a list of connections that connect this stream to the provided UTMITransmitInterface. """
 
@@ -42,7 +58,7 @@ class USBInStreamInterface(StreamInterface):
 
 
 
-class USBOutStreamInterface(Record):
+class USBOutStreamInterface(wiring.PureInterface):
     """ Variant of LUNA's StreamInterface optimized for USB OUT receipt.
 
     This is a heavily simplified version of our StreamInterface, which omits the 'first',
@@ -58,19 +74,35 @@ class USBOutStreamInterface(Record):
         rx_data   | payload
         rx_valid  | next
 
+    All of its signals are driven by the streamer.
     """
 
-    def __init__(self, payload_width=8):
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`USBOutStreamInterface`, from the streamer's point of view. """
+
+        def __init__(self, *, payload_width=8):
+            super().__init__({
+                "valid":    Out(1),
+                "next":     Out(1),
+
+                "payload":  Out(payload_width),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self) and other.members == self.members
+
+        def create(self, *, path=None, src_loc_at=0):
+            return USBOutStreamInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, payload_width=8, *, signature=None, path=None, src_loc_at=0):
         """
         Parameter:
             payload_width -- The width of the payload packets.
         """
-        super().__init__([
-            ('valid',    1,             DIR_FANOUT),
-            ('next',     1,             DIR_FANOUT),
-
-            ('payload',  payload_width, DIR_FANOUT),
-        ])
+        if signature is None:
+            signature = self.Signature(payload_width=payload_width)
+        super().__init__(signature, path=path, src_loc_at=1 + src_loc_at)
 
 
     def bridge_to(self, utmi_rx):
@@ -84,8 +116,12 @@ class USBOutStreamInterface(Record):
 
 
     def stream_eq(self, other):
-        """ Generates a list of connections that connect this stream to the provided UTMIReceiveInterface. """
-        return self.connect(other)
+        """ Generates a list of connections that drive the stream ``other`` from this stream. """
+        return [
+            other.valid    .eq(self.valid),
+            other.next     .eq(self.next),
+            other.payload  .eq(self.payload),
+        ]
 
 
 
@@ -272,16 +308,29 @@ class USBRawSuperSpeedStream(StreamInterface):
         The number of payload words (1 byte data, 1 bit control) to include in the current stream.
     """
 
-    def __init__(self, payload_words=4):
-        super().__init__(payload_width=8 * payload_words, extra_fields=[('ctrl', payload_words)])
+    class Signature(StreamInterface.Signature):
+        """ Signature of a :class:`USBRawSuperSpeedStream`, from the originator's point of view. """
+
+        def __init__(self, *, payload_words=4):
+            super().__init__(payload_width=8 * payload_words, extra_fields=[('ctrl', payload_words)])
+
+        def create(self, *, path=None, src_loc_at=0):
+            return USBRawSuperSpeedStream(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, payload_words=4, *, signature=None, path=None, src_loc_at=0):
+        if signature is None:
+            signature = self.Signature(payload_words=payload_words)
+        super().__init__(signature=signature, path=path, src_loc_at=1 + src_loc_at)
 
 
     def stream_eq(self, interface, *, endian_swap=False, omit=None, **kwargs):
         """ Extend the global ``stream_eq`` operator to swap endianness. """
 
-        # If we're not performing an endian swap, delegate directly to our parent.
+        # If we're not performing an endian swap, delegate directly to our parent. (Explicitly: when
+        # called on a flipped interface, ``self`` is the flipped interface, which ``super()`` rejects.)
         if endian_swap == False:
-            return super().stream_eq(interface, omit=omit, **kwargs)
+            return StreamInterface.stream_eq(self, interface, omit=omit, **kwargs)
 
         # Otherwise, perform our full endian swap.
 
@@ -293,7 +342,7 @@ class USBRawSuperSpeedStream(StreamInterface):
         omit = [*omit, 'code', 'data']
 
         # Gather the operations used to perform the basic ``stream_eq``...
-        operations = super().stream_eq(interface, omit=omit, **kwargs)
+        operations = StreamInterface.stream_eq(self, interface, omit=omit, **kwargs)
 
         # ... and then add the operations necessary to connect our data/ctrl,
         # with endianness swaps.
@@ -328,5 +377,17 @@ class SuperSpeedStreamArbiter(StreamArbiter):
 class SuperSpeedStreamInterface(StreamInterface):
     """ Convenience variant of our StreamInterface sized to work with SuperSpeed streams. """
 
-    def __init__(self):
-        super().__init__(payload_width=32, valid_width=4)
+    class Signature(StreamInterface.Signature):
+        """ Signature of a :class:`SuperSpeedStreamInterface`, from the originator's point of view. """
+
+        def __init__(self):
+            super().__init__(payload_width=32, valid_width=4)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return SuperSpeedStreamInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        if signature is None:
+            signature = self.Signature()
+        super().__init__(signature=signature, path=path, src_loc_at=1 + src_loc_at)

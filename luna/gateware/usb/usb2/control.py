@@ -251,7 +251,7 @@ class USBControlEndpoint(Elaboratable):
                 # the request handler logic significantly.
                 with m.If(endpoint_targeted & interface.tokenizer.is_out):
                     m.d.comb += [
-                        interface.rx                           .connect(request_handler.rx),
+                        interface.rx                           .stream_eq(request_handler.rx),
                         request_handler.rx_ready_for_response  .eq(interface.rx_ready_for_response),
                         request_handler.rx_invalid             .eq(interface.rx_invalid),
                     ]

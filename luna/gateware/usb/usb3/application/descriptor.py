@@ -125,7 +125,8 @@ class GetDescriptorHandler(Elaboratable):
                 generator.stream.ready .eq(selected.ready & bit),
             ]
         for field in ('valid', 'first', 'last', 'payload'):
-            m.d.comb += selected[field].eq(pick(generator.stream[field] for generator in generators))
+            m.d.comb += getattr(selected, field).eq(pick(getattr(generator.stream, field)
+                for generator in generators))
         m.d.comb += selected_length.eq(pick(generator.output_length for generator in generators))
 
         # If none of our descriptors match, stall any request that comes in.

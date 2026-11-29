@@ -242,7 +242,7 @@ class USBEndpointMultiplexer(Elaboratable):
                 interface.endpoint_toggle_reset_in  .eq(shared.endpoint_toggle_reset_out),
 
                 # Rx interface.
-                shared.rx                        .connect(interface.rx),
+                shared.rx                        .stream_eq(interface.rx),
                 interface.rx_complete            .eq(shared.rx_complete),
                 interface.rx_ready_for_response  .eq(shared.rx_ready_for_response),
                 interface.rx_invalid             .eq(shared.rx_invalid),
