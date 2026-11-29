@@ -8,6 +8,8 @@
 from contextlib               import contextmanager
 
 from amaranth                 import *
+from amaranth.lib             import wiring
+from amaranth.lib.wiring      import In, Out
 
 from usb_protocol.types       import USBStandardRequests, USBRequestType, USBRequestRecipient
 from usb_protocol.emitters    import DeviceDescriptorCollection
@@ -28,7 +30,7 @@ U2_ENABLE        = 49
 LTM_ENABLE       = 50
 
 
-class StandardRequestHandler(Elaboratable):
+class StandardRequestHandler(wiring.Component):
     """ Pure-gateware USB3 setup request handler. Implements the standard requests [USB3.2r1: 9.4].
 
     Handled: GET_STATUS (device: self powered, U1/U2/LTM enable; interface; endpoint: halt),
@@ -60,23 +62,23 @@ class StandardRequestHandler(Elaboratable):
         self._interfaces   = configuration.interfaces or {}
         self._self_powered = configuration.self_powered
 
-        #
-        # I/O port
-        #
-        self.interface = SuperSpeedRequestHandlerInterface()
+        super().__init__({
+            "interface":             In(SuperSpeedRequestHandlerInterface.Signature()),
+
+            "u1_enable":             Out(1),
+            "u2_enable":             Out(1),
+            "ltm_enable":            Out(1),
+            "isochronous_delay":     Out(16),
+            "u1_sel":                Out(8),
+            "u1_pel":                Out(8),
+            "u2_sel":                Out(16),
+            "u2_pel":                Out(16),
+        })
 
         # Device feature state (reported by GET_STATUS; for link power management).
-        self.u1_enable  = Signal()
-        self.u2_enable  = Signal()
-        self.ltm_enable = Signal()
 
         # SET_ISOCH_DELAY [9.4.11]: the delay from the host to the device, in ns (wValue).
-        self.isochronous_delay = Signal(16)
         # SET_SEL [9.4.12]: the system exit latencies U1SEL, U1PEL, U2SEL and U2PEL, in us.
-        self.u1_sel = Signal(8)
-        self.u1_pel = Signal(8)
-        self.u2_sel = Signal(16)
-        self.u2_pel = Signal(16)
 
 
     def handle_register_write_request(self, m, new_value_signal, write_strobe, stall_condition=0):

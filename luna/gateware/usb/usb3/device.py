@@ -24,6 +24,7 @@ from .protocol.endpoint    import SuperSpeedEndpointMultiplexer
 
 # Temporary
 from ..stream              import USBRawSuperSpeedStream, SuperSpeedStreamInterface
+from ...utils              import unflipped
 
 
 class USBSuperSpeedDevice(Elaboratable):
@@ -169,7 +170,7 @@ class USBSuperSpeedDevice(Elaboratable):
 
         # Create our endpoint multiplexer...
         m.submodules.endpoint_mux = endpoint_mux = SuperSpeedEndpointMultiplexer()
-        endpoint_collection = endpoint_mux.shared
+        endpoint_collection = unflipped(endpoint_mux.shared)  # (From the protocol layer's point of view.)
 
         m.d.comb += [
             # Receive interface.

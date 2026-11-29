@@ -33,7 +33,7 @@ class HandshakeTop(Elaboratable):
         for interface in self.endpoints:
             mux.add_interface(interface)
         m.submodules.generator = self.generator = generator = TransactionPacketGenerator()
-        connect(m, generator.interface, flipped(mux.shared.handshakes_out))
+        connect(m, generator.interface, mux.shared.handshakes_out)
         self.tp = NRDYHeaderPacket()
         m.d.comb += self.tp.eq(generator.header_source.header.as_value())
         return m

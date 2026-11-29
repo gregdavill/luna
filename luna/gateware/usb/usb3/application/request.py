@@ -14,7 +14,7 @@ from ...stream              import SuperSpeedStreamInterface
 from ..protocol.transaction import HandshakeGeneratorInterface, HandshakeReceiverInterface
 from ..protocol.data        import DataHeaderPacket
 
-from ....utils              import falling_edge_detected
+from ....utils              import falling_edge_detected, unflipped
 
 class SuperSpeedRequestHandlerInterface(wiring.PureInterface):
     """ Interface representing a connection between a control endpoint and a request handler.
@@ -125,7 +125,7 @@ class SuperSpeedRequestHandlerInterface(wiring.PureInterface):
         super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
-class SuperSpeedSetupDecoder(Elaboratable):
+class SuperSpeedSetupDecoder(wiring.Component):
     """ Gateware that decodes any received Setup packets.
 
     Attributes
@@ -148,17 +148,16 @@ class SuperSpeedSetupDecoder(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.sink       = SuperSpeedStreamInterface()
+        super().__init__({
+            "sink":                  In(SuperSpeedStreamInterface.Signature()),
+            "rx_good":               In(1),
+            "rx_bad":                In(1),
+            "header_in":             In(DataHeaderPacket.get_layout()),
+            "packet":                Out(SetupPacket),
+        })
 
-        self.rx_good    = Signal()
-        self.rx_bad     = Signal()
 
-        self.header_in  = DataHeaderPacket()
 
-        self.packet     = Signal(SetupPacket)
 
 
     def elaborate(self, platform):
@@ -229,7 +228,7 @@ class SuperSpeedSetupDecoder(Elaboratable):
         return m
 
 
-class SuperSpeedRequestHandlerMultiplexer(Elaboratable):
+class SuperSpeedRequestHandlerMultiplexer(wiring.Component):
     """ Multiplexes multiple RequestHandlers down to a single interface.
 
     Interfaces are added using .add_interface().
@@ -242,10 +241,9 @@ class SuperSpeedRequestHandlerMultiplexer(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.shared = SuperSpeedRequestHandlerInterface()
+        super().__init__({
+            "shared":                In(SuperSpeedRequestHandlerInterface.Signature()),
+        })
 
         #
         # Internals
@@ -259,7 +257,7 @@ class SuperSpeedRequestHandlerMultiplexer(Elaboratable):
         Arbitration is not performed; it's expected only one handler will be
         driving requests at a time.
         """
-        self._interfaces.append(interface)
+        self._interfaces.append(unflipped(interface))
 
 
     def _multiplex_signals(self, m, *, when, multiplex, sub_bus=None):
@@ -307,7 +305,7 @@ class SuperSpeedRequestHandlerMultiplexer(Elaboratable):
 
     def elaborate(self, platform):
         m = Module()
-        shared = self.shared
+        shared = unflipped(self.shared)  # (From the control endpoint's point of view.)
 
         #
         # Pass through signals being routed -to- our pre-mux interfaces.
@@ -390,7 +388,7 @@ class SuperSpeedRequestHandlerMultiplexer(Elaboratable):
 
 
 
-class StallOnlyRequestHandler(Elaboratable):
+class StallOnlyRequestHandler(wiring.Component):
     """ Simple gateware request handler that only conditionally stalls requests.
 
     I/O port:
@@ -407,10 +405,9 @@ class StallOnlyRequestHandler(Elaboratable):
 
         self.condition = stall_condition
 
-        #
-        # I/O port
-        #
-        self.interface = SuperSpeedRequestHandlerInterface()
+        super().__init__({
+            "interface":             In(SuperSpeedRequestHandlerInterface.Signature()),
+        })
 
 
     def elaborate(self, platform):
@@ -431,11 +428,10 @@ class StallOnlyRequestHandler(Elaboratable):
 
 
 
-class SuperSpeedRequestHandler(Elaboratable):
+class SuperSpeedRequestHandler(wiring.Component):
     """ Simple base class for request handlers. """
 
+    interface: In(SuperSpeedRequestHandlerInterface.Signature())
+
     def __init__(self):
-        #
-        # I/O port
-        #
-        self.interface = SuperSpeedRequestHandlerInterface()
+        super().__init__()

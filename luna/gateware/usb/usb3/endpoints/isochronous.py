@@ -6,14 +6,17 @@
 
 from amaranth import *
 from amaranth.lib.fifo import SyncFIFOBuffered
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from usb_protocol.types import USBDirection
 
 from ...stream           import SuperSpeedStreamInterface
 from ..protocol.endpoint import SuperSpeedEndpointInterface
 from ....memory          import TransactionalizedFIFO
+from ....utils           import unflipped
 
 
-class SuperSpeedIsochronousStreamInEndpoint(Elaboratable):
+class SuperSpeedIsochronousStreamInEndpoint(wiring.Component):
     """ Isochronous IN endpoint: a stream of words, sent in MaxPacketSize data packets.
 
     The host requests packets with ACK TPs [USB3.2r1: 8.12.6.1]; we send NumP data packets from its
@@ -49,16 +52,18 @@ class SuperSpeedIsochronousStreamInEndpoint(Elaboratable):
         self._packets_per_interval = packets_per_interval
         self._buffer_packets       = buffer_packets
 
-        self.stream    = SuperSpeedStreamInterface()
-        self.interface = SuperSpeedEndpointInterface()
+        super().__init__({
+            "stream":                In(SuperSpeedStreamInterface.Signature()),
+            "interface":             In(SuperSpeedEndpointInterface.Signature()),
+            "packets_sent":          Out(32),
+            "zlps_sent":             Out(32),
+        })
 
         # Statistics: packets sent, and zero-length packets sent for want of data.
-        self.packets_sent = Signal(32)
-        self.zlps_sent    = Signal(32)
 
     def elaborate(self, platform):
         m = Module()
-        interface    = self.interface
+        interface    = unflipped(self.interface)  # (From the protocol layer's point of view.)
         handshakes   = interface.handshakes_in
         out_stream   = interface.tx
         WORDS        = self._max_packet_size // 4
@@ -153,7 +158,7 @@ class SuperSpeedIsochronousStreamInEndpoint(Elaboratable):
         return m
 
 
-class SuperSpeedIsochronousStreamOutEndpoint(Elaboratable):
+class SuperSpeedIsochronousStreamOutEndpoint(wiring.Component):
     """ Isochronous OUT endpoint: data packets for us delivered to a stream.
 
     The host just sends data packets [8.12.6.1]: no handshakes, no retries. A packet is delivered
@@ -176,14 +181,16 @@ class SuperSpeedIsochronousStreamOutEndpoint(Elaboratable):
         self._max_packet_size = max_packet_size
         self._buffer_packets  = buffer_packets
 
-        self.stream    = SuperSpeedStreamInterface()
-        self.interface = SuperSpeedEndpointInterface()
-        self.packets   = Signal(32)
-        self.dropped   = Signal(32)
+        super().__init__({
+            "stream":                Out(SuperSpeedStreamInterface.Signature()),
+            "interface":             In(SuperSpeedEndpointInterface.Signature()),
+            "packets":               Out(32),
+            "dropped":               Out(32),
+        })
 
     def elaborate(self, platform):
         m = Module()
-        interface = self.interface
+        interface = unflipped(self.interface)  # (From the protocol layer's point of view.)
         header    = interface.rx_header
         rx        = interface.rx
         WORDS     = self._max_packet_size // 4

@@ -17,6 +17,7 @@ from .transaction import HandshakeGeneratorInterface, HandshakeReceiverInterface
 from ..link.data   import DataHeaderPacket
 from ....utils.bus import OneHotMultiplexer
 from ...stream     import SuperSpeedStreamInterface
+from ....utils     import unflipped
 
 class SuperSpeedEndpointInterface(wiring.PureInterface):
     """ Interface that connects a USB3 endpoint module to a USB device.
@@ -131,7 +132,7 @@ class SuperSpeedEndpointInterface(wiring.PureInterface):
         super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
-class SuperSpeedEndpointMultiplexer(Elaboratable):
+class SuperSpeedEndpointMultiplexer(wiring.Component):
     """ Multiplexes access to the resources shared between multiple endpoint interfaces.
 
     Interfaces are added using :attr:`add_interface`.
@@ -145,10 +146,9 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.shared = SuperSpeedEndpointInterface()
+        super().__init__({
+            "shared":                In(SuperSpeedEndpointInterface.Signature()),
+        })
 
         #
         # Internals
@@ -162,7 +162,7 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
         Later interfaces take priority. The transmitter is arbitrated between endpoints that drive
         ``tx_request``; others are expected to transmit only when no other endpoint is.
         """
-        self._interfaces.append(interface)
+        self._interfaces.append(unflipped(interface))
 
 
     def _multiplex_signals(self, m, *, when, multiplex):
@@ -202,7 +202,7 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
 
     def elaborate(self, platform):
         m = Module()
-        shared = self.shared
+        shared = unflipped(self.shared)  # (From the protocol layer's point of view.)
 
         #
         # Pass through signals being routed -to- our pre-mux interfaces.

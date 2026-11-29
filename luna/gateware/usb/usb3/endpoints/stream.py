@@ -12,13 +12,16 @@ connecting streams to USB endpoints.
 
 from amaranth import *
 from amaranth.lib.memory import Memory
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from usb_protocol.types import USBDirection
 
 from ...stream                import SuperSpeedStreamInterface
 from ..protocol.endpoint      import SuperSpeedEndpointInterface
+from ....utils                import unflipped
 
 
-class SuperSpeedStreamInEndpoint(Elaboratable):
+class SuperSpeedStreamInEndpoint(wiring.Component):
     """ Endpoint interface that transmits a simple data stream to a host, with bursting.
 
     This interface is suitable for a single bulk or interrupt endpoint.
@@ -88,21 +91,21 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
         self._max_burst       = max_burst
         self._slots           = min(16, max(2, 2 * max_burst))
 
-        #
-        # I/O port
-        #
-        self.stream    = SuperSpeedStreamInterface()
-        self.interface = SuperSpeedEndpointInterface()
+        super().__init__({
+            "stream":                In(SuperSpeedStreamInterface.Signature()),
+            "interface":             In(SuperSpeedEndpointInterface.Signature()),
+
+            "debug_events":          Out(len(self.DEBUG_EVENTS)),
+            "debug_state":           Out(sum(width for _, width in self.DEBUG_STATE)),
+        })
 
         # Debug (bring-up): event strobes and state.
-        self.debug_events = Signal(len(self.DEBUG_EVENTS))
-        self.debug_state  = Signal(sum(width for _, width in self.DEBUG_STATE))
 
 
     def elaborate(self, platform):
         m = Module()
 
-        interface      = self.interface
+        interface      = unflipped(self.interface)  # (From the protocol layer's point of view.)
         handshakes_in  = interface.handshakes_in
         handshakes_out = interface.handshakes_out
         in_stream      = self.stream
@@ -400,7 +403,7 @@ class SuperSpeedStreamInEndpoint(Elaboratable):
         return m
 
 
-class SuperSpeedStreamOutEndpoint(Elaboratable):
+class SuperSpeedStreamOutEndpoint(wiring.Component):
     """ Endpoint interface that receives a data stream from a host (bulk OUT), with bursting.
 
     Received packets are buffered in a ring of 2 x ``max_burst`` (at least 2, at most 16) slots
@@ -454,18 +457,17 @@ class SuperSpeedStreamOutEndpoint(Elaboratable):
         self._max_burst       = max_burst
         self._slots           = min(16, max(2, 2 * max_burst))
 
-        #
-        # I/O port
-        #
-        self.stream       = SuperSpeedStreamInterface()
-        self.zlp_received = Signal()
-        self.interface    = SuperSpeedEndpointInterface()
+        super().__init__({
+            "stream":                Out(SuperSpeedStreamInterface.Signature()),
+            "zlp_received":          Out(1),
+            "interface":             In(SuperSpeedEndpointInterface.Signature()),
+        })
 
 
     def elaborate(self, platform):
         m = Module()
 
-        interface      = self.interface
+        interface      = unflipped(self.interface)  # (From the protocol layer's point of view.)
         handshakes_out = interface.handshakes_out
         rx             = interface.rx
         header         = interface.rx_header

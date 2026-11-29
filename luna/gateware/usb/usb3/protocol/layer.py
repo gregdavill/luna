@@ -6,7 +6,8 @@
 """ USB3 link-layer abstraction."""
 
 from amaranth import *
-from amaranth.lib.wiring import connect, flipped
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ..link.header    import HeaderQueueArbiter, HeaderQueueDemultiplexer
 from ...stream        import USBRawSuperSpeedStream
@@ -18,27 +19,26 @@ from .endpoint        import SuperSpeedEndpointInterface
 from .transaction     import TransactionPacketGenerator, TransactionPacketReceiver
 from .data            import DataHeaderReceiver
 
-class USB3ProtocolLayer(Elaboratable):
+class USB3ProtocolLayer(wiring.Component):
     """ Abstraction encapsulating the USB3 protocol layer hardware. """
 
     def __init__(self, *, link_layer):
         self._link = link_layer
 
-        #
-        # I/O port
-        #
 
         # Interface to our various endpoints.
-        self.endpoint_interface    = SuperSpeedEndpointInterface()
+        super().__init__({
+            "endpoint_interface":    Out(SuperSpeedEndpointInterface.Signature()),
+            "current_address":       In(7),
+            "current_configuration": In(7),
+            "bus_interval":          Out(14),
+            "itp_received":          Out(1),
+        })
 
         # Device state inputs.
-        self.current_address       = Signal(7)
-        self.current_configuration = Signal(7)
 
         # Current timestamp (from ITPs [USB3.2r1: 8.7]): the bus interval counter, and a strobe
         # for each ITP.
-        self.bus_interval          = Signal(14)
-        self.itp_received          = Signal()
 
 
     def elaborate(self, platform):

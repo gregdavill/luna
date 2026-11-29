@@ -6,7 +6,8 @@
 """ Low-level USB3 transciever gateware -- control transfer components. """
 
 from amaranth import *
-from amaranth.lib.wiring import connect, flipped
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out, connect, flipped
 
 from usb_protocol.emitters    import DeviceDescriptorCollection
 from usb_protocol.types       import USBRequestType, USBDirection
@@ -16,9 +17,10 @@ from ..protocol.endpoint      import SuperSpeedEndpointInterface
 from ..application.request    import SuperSpeedRequestHandlerInterface, SuperSpeedSetupDecoder
 from ..application.request    import SuperSpeedRequestHandlerMultiplexer, StallOnlyRequestHandler
 from ..request.standard       import StandardRequestHandler
+from ....utils                import unflipped
 
 
-class USB3ControlEndpoint(Elaboratable):
+class USB3ControlEndpoint(wiring.Component):
     """ Gateware that manages control request data progression.
 
     This class is used by creating one or more *request handler* modules; which define how requests
@@ -45,10 +47,9 @@ class USB3ControlEndpoint(Elaboratable):
         # List of the modules that will handle control requests.
         self._request_handlers = []
 
-        #
-        # I/O Port
-        #
-        self.interface = SuperSpeedEndpointInterface()
+        super().__init__({
+            "interface":             In(SuperSpeedEndpointInterface.Signature()),
+        })
 
 
 
@@ -81,7 +82,7 @@ class USB3ControlEndpoint(Elaboratable):
         m = Module()
 
         # Shortcuts.
-        interface      = self.interface
+        interface      = unflipped(self.interface)  # (From the protocol layer's point of view.)
         handshakes_out = self.interface.handshakes_out
         handshakes_in  = self.interface.handshakes_in
 
@@ -126,7 +127,7 @@ class USB3ControlEndpoint(Elaboratable):
 
         # Multiplex the output of each of our request handlers.
         m.submodules.request_mux = request_mux = SuperSpeedRequestHandlerMultiplexer()
-        request_interface = request_mux.shared
+        request_interface = unflipped(request_mux.shared)
 
         # Add each of our handlers to the endpoint; and add it to our mux.
         for handler in self._request_handlers:
