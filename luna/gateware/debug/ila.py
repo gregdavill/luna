@@ -16,6 +16,8 @@ import subprocess
 from abc                 import ABCMeta, abstractmethod
 
 from amaranth            import Cat, DomainRenamer, Elaboratable, Module, Signal
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.wiring import connect, flipped
 from amaranth.lib.cdc    import FFSynchronizer
 from amaranth.lib.fifo   import AsyncFIFOBuffered
@@ -28,7 +30,7 @@ from ..interface.uart    import UARTMultibyteTransmitter
 from ..interface.spi     import SPIDeviceInterface, SPIBus
 
 
-class IntegratedLogicAnalyzer(Elaboratable):
+class IntegratedLogicAnalyzer(wiring.Component):
     """ Super-simple integrated-logic-analyzer generator class for LUNA.
 
     Attributes
@@ -82,15 +84,14 @@ class IntegratedLogicAnalyzer(Elaboratable):
         self.mem = Memory(shape=self.sample_width, depth=sample_depth, init=[])
 
 
-        #
-        # I/O port
-        #
-        self.trigger  = Signal()
-        self.sampling = Signal()
-        self.complete = Signal()
+        super().__init__({
+            "trigger":                 In(1),
+            "sampling":                Out(1),
+            "complete":                Out(1),
 
-        self.captured_sample_number = Signal(range(0, self.sample_depth))
-        self.captured_sample        = Signal(self.sample_width)
+            "captured_sample_number":  In(range(0, self.sample_depth)),
+            "captured_sample":         Out(self.sample_width),
+        })
 
 
     def elaborate(self, platform):
