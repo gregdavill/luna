@@ -19,7 +19,7 @@ class SuperSpeedRequestHandlerInterface:
 
     Attributes
     ----------
-    setup: SetupPacket(), input to handler
+    setup: Signal(SetupPacket), input to handler
         The setup packet relevant to the current request.
     data_requested: Signal(), input to handler
         Strobe; pulsed when an IN token is received, and thus data is expected.
@@ -73,7 +73,7 @@ class SuperSpeedRequestHandlerInterface:
 
     def __init__(self):
         # Event signaling.
-        self.setup                 = SetupPacket()
+        self.setup                 = Signal(SetupPacket)
         self.data_requested        = Signal()
         self.status_requested      = Signal()
 
@@ -123,7 +123,7 @@ class SuperSpeedSetupDecoder(Elaboratable):
     header_in: DataHeaderPacket(), input
         Header associated with the active packet.
 
-    packet: SetupPacket(), output
+    packet: Signal(SetupPacket), output
         The parsed contents of our setup packet.
     """
 
@@ -139,14 +139,14 @@ class SuperSpeedSetupDecoder(Elaboratable):
 
         self.header_in  = DataHeaderPacket()
 
-        self.packet     = SetupPacket()
+        self.packet     = Signal(SetupPacket)
 
 
     def elaborate(self, platform):
         m = Module()
 
         # Capture our packet locally, until we have an entire valid packet.
-        packet = SetupPacket()
+        packet = Signal(SetupPacket)
 
         # Keep our "received" flag low unless explicitly driven.
         m.d.ss += self.packet.received.eq(0)
@@ -161,7 +161,7 @@ class SuperSpeedSetupDecoder(Elaboratable):
 
                 # Once we see the start of a new setup packet, parse it, and move to the second word.
                 with m.If(packet_starting & packet_is_setup):
-                    m.d.ss += packet.word_select(0, 32).eq(self.sink.data)
+                    m.d.ss += packet.as_value().word_select(0, 32).eq(self.sink.data)
                     m.next = "PARSE_SECOND"
 
             # PARSE_SECOND -- handle the second and last packet, which contains the remainder of
@@ -172,7 +172,7 @@ class SuperSpeedSetupDecoder(Elaboratable):
 
                     # This should be our last word; parse it.
                     with m.If(self.sink.last):
-                        m.d.ss += packet.word_select(1, 32).eq(self.sink.data)
+                        m.d.ss += packet.as_value().word_select(1, 32).eq(self.sink.data)
                         m.next = "WAIT_FOR_VALID"
 
                     # If this wasn't our last word, something's gone very wrong.

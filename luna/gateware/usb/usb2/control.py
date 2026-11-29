@@ -166,7 +166,7 @@ class USBControlEndpoint(Elaboratable):
 
         # ... and hook it up.
         m.d.comb += [
-            setup_decoder.packet                   .connect(request_handler.setup),
+            request_handler.setup                  .eq(setup_decoder.packet),
             interface.tokenizer                    .connect(request_handler.tokenizer),
 
             request_handler.tx                     .attach(interface.tx),

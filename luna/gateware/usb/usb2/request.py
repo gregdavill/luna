@@ -75,7 +75,7 @@ class RequestHandlerInterface:
     """
 
     def __init__(self):
-        self.setup                 = SetupPacket()
+        self.setup                 = Signal(SetupPacket)
         self.tokenizer             = TokenDetectorInterface()
         self.claim                 = Signal()
 
@@ -176,7 +176,7 @@ class USBSetupDecoder(Elaboratable):
         self.speed         = Signal(2)
 
 
-        self.packet        = SetupPacket()
+        self.packet        = Signal(SetupPacket)
         self.ack           = Signal()
 
 
@@ -383,7 +383,7 @@ class USBRequestHandlerMultiplexer(Elaboratable):
         #
         for interface in [*self._interfaces, self._fallback]:
             m.d.comb += [
-                shared.setup                     .connect(interface.setup),
+                interface.setup                  .eq(shared.setup),
                 shared.tokenizer                 .connect(interface.tokenizer),
 
                 interface.data_requested         .eq(shared.data_requested),
