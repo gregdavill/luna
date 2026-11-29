@@ -16,6 +16,7 @@ from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ..endpoint     import EndpointInterface
 from ...stream      import StreamInterface, USBOutStreamBoundaryDetector
+from ....stream.future import stream_port, luna_stream
 from ..transfer     import USBInTransferManager
 from ....memory     import TransactionalizedFIFO
 from ....utils          import unflipped
@@ -60,16 +61,20 @@ class USBStreamInEndpoint(wiring.Component):
     max_packet_size: int
         The maximum packet size for this endpoint. Should match the wMaxPacketSize provided in the
         USB endpoint descriptor.
+    stream_api: "luna" or "amaranth"
+        Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
+        :class:`~luna.gateware.stream.future.Packet` payloads (``first``, ``last`` and ``data``).
     """
 
 
-    def __init__(self, *, endpoint_number, max_packet_size):
+    def __init__(self, *, endpoint_number, max_packet_size, stream_api="luna"):
 
         self._endpoint_number = endpoint_number
         self._max_packet_size = max_packet_size
+        self._stream_api      = stream_api
 
         super().__init__({
-            "stream":    In(StreamInterface.Signature()),
+            "stream":    stream_port(In, stream_api=stream_api),
             "interface": In(EndpointInterface.Signature()),
             "flush":     In(1),
             "discard":   In(1),
@@ -79,6 +84,7 @@ class USBStreamInEndpoint(wiring.Component):
     def elaborate(self, platform):
         m = Module()
         interface = unflipped(self.interface)  # (From the device's point of view.)
+        stream    = luna_stream(m, self.stream, stream_api=self._stream_api)
 
         # Create our transfer manager, which will be used to sequence packet transfers for our stream.
         m.submodules.tx_manager = tx_manager = USBInTransferManager(self._max_packet_size)
@@ -109,7 +115,7 @@ class USBStreamInEndpoint(wiring.Component):
             tx_manager.active           .eq(endpoint_targeted & ~halted),
 
             # Connect up our transfer manager to our input stream, flush and discard control...
-            tx_manager.transfer_stream  .stream_eq(self.stream),
+            tx_manager.transfer_stream  .stream_eq(stream),
             tx_manager.flush            .eq(self.flush),
             tx_manager.discard          .eq(self.discard),
 
@@ -168,14 +174,18 @@ class USBMultibyteStreamInEndpoint(wiring.Component):
     max_packet_size: int
         The maximum packet size for this endpoint. Should match the wMaxPacketSize provided in the
         USB endpoint descriptor.
+    stream_api: "luna" or "amaranth"
+        Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
+        :class:`~luna.gateware.stream.future.Packet` payloads (``first``, ``last`` and ``data``).
     """
-    def __init__(self, *, byte_width, endpoint_number, max_packet_size):
+    def __init__(self, *, byte_width, endpoint_number, max_packet_size, stream_api="luna"):
         self._byte_width      = byte_width
         self._endpoint_number = endpoint_number
         self._max_packet_size = max_packet_size
+        self._stream_api      = stream_api
 
         super().__init__({
-            "stream":    In(StreamInterface.Signature(payload_width=byte_width * 8)),
+            "stream":    stream_port(In, stream_api=stream_api, payload_width=byte_width * 8),
             "interface": In(EndpointInterface.Signature()),
         })
 
@@ -193,7 +203,7 @@ class USBMultibyteStreamInEndpoint(wiring.Component):
         # Create semantic aliases for byte-wise and word-wise streams;
         # so the code below reads more clearly.
         byte_stream = stream_ep.stream
-        word_stream = self.stream
+        word_stream = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=self._byte_width * 8)
 
         # We'll put each word to be sent through an shift register
         # that shifts out words a byte at a time.
@@ -256,7 +266,7 @@ class USBMultibyteStreamInEndpoint(wiring.Component):
                         m.d.comb += word_stream.ready.eq(1)
 
                         # If we still have data to send, move to the next byte...
-                        with m.If(self.stream.valid):
+                        with m.If(word_stream.valid):
                             m.d.usb += [
                                 data_shift     .eq(word_stream.payload),
                                 first_latched  .eq(word_stream.first),
@@ -297,16 +307,20 @@ class USBStreamOutEndpoint(wiring.Component):
     buffer_size: int, optional
         The total amount of data we'll keep in the buffer; typically two max-packet-sizes or more.
         Defaults to twice the maximum packet size.
+    stream_api: "luna" or "amaranth"
+        Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
+        :class:`~luna.gateware.stream.future.Packet` payloads (``first``, ``last`` and ``data``).
     """
 
 
-    def __init__(self, *, endpoint_number, max_packet_size, buffer_size=None):
+    def __init__(self, *, endpoint_number, max_packet_size, buffer_size=None, stream_api="luna"):
         self._endpoint_number = endpoint_number
         self._max_packet_size = max_packet_size
+        self._stream_api      = stream_api
         self._buffer_size = buffer_size if (buffer_size is not None) else (self._max_packet_size * 2 - 1)
 
         super().__init__({
-            "stream":    Out(StreamInterface.Signature()),
+            "stream":    stream_port(Out, stream_api=stream_api),
             "interface": In(EndpointInterface.Signature()),
         })
 
@@ -314,7 +328,7 @@ class USBStreamOutEndpoint(wiring.Component):
     def elaborate(self, platform):
         m = Module()
 
-        stream    = self.stream
+        stream    = luna_stream(m, self.stream, stream_api=self._stream_api)
         interface = unflipped(self.interface)  # (From the device's point of view.)
         tokenizer = interface.tokenizer
 

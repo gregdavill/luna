@@ -17,6 +17,7 @@ from amaranth.lib.wiring import In, Out
 from usb_protocol.types import USBDirection
 
 from ...stream                import SuperSpeedStreamInterface
+from ....stream.future        import stream_port, luna_stream
 from ..protocol.endpoint      import SuperSpeedEndpointInterface
 from ....utils                import unflipped
 
@@ -58,6 +59,10 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
     max_burst: int
         Maximum burst size (packets: 1, 2, 4, 8 or 16). Should match bMaxBurst + 1 of the endpoint's
         SuperSpeed companion descriptor.
+    stream_api: "luna" or "amaranth"
+        Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
+        :class:`~luna.gateware.stream.future.Packet` payloads, with a 4-bit ``mask`` of the valid bytes
+        in place of the LUNA stream's 4-bit ``valid``.
     """
 
     SEQUENCE_NUMBER_BITS = 5
@@ -81,7 +86,8 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
         ("halted", 1),
     ]
 
-    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1):
+    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1, stream_api="luna"):
+        self._stream_api      = stream_api
         if max_burst not in (1, 2, 4, 8, 16):
             raise ValueError(f"max_burst must be 1, 2, 4, 8 or 16, not {max_burst}")
         if max_packet_size % 4:
@@ -92,7 +98,8 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
         self._slots           = min(16, max(2, 2 * max_burst))
 
         super().__init__({
-            "stream":                In(SuperSpeedStreamInterface.Signature()),
+            "stream":                stream_port(In, stream_api=stream_api, luna_signature=SuperSpeedStreamInterface.Signature(),
+                                                 payload_width=32, valid_width=4),
             "interface":             In(SuperSpeedEndpointInterface.Signature()),
 
             "debug_events":          Out(len(self.DEBUG_EVENTS)),
@@ -108,7 +115,7 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
         interface      = unflipped(self.interface)  # (From the protocol layer's point of view.)
         handshakes_in  = interface.handshakes_in
         handshakes_out = interface.handshakes_out
-        in_stream      = self.stream
+        in_stream      = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=32, valid_width=4)
         out_stream     = interface.tx
 
         # Our halt and sequence reset state [USB3.2r1: 9.4.5]. A sequence reset restarts at zero, as
@@ -443,11 +450,16 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
         The maximum packet size for this endpoint (wMaxPacketSize).
     max_burst: int
         Maximum burst size (packets: 1, 2, 4, 8 or 16): bMaxBurst + 1.
+    stream_api: "luna" or "amaranth"
+        Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
+        :class:`~luna.gateware.stream.future.Packet` payloads, with a 4-bit ``mask`` of the valid bytes
+        in place of the LUNA stream's 4-bit ``valid``.
     """
 
     SEQUENCE_NUMBER_BITS = 5
 
-    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1):
+    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1, stream_api="luna"):
+        self._stream_api      = stream_api
         if max_burst not in (1, 2, 4, 8, 16):
             raise ValueError(f"max_burst must be 1, 2, 4, 8 or 16, not {max_burst}")
         if max_packet_size % 4:
@@ -458,7 +470,8 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
         self._slots           = min(16, max(2, 2 * max_burst))
 
         super().__init__({
-            "stream":                Out(SuperSpeedStreamInterface.Signature()),
+            "stream":                stream_port(Out, stream_api=stream_api, luna_signature=SuperSpeedStreamInterface.Signature(),
+                                                 payload_width=32, valid_width=4),
             "zlp_received":          Out(1),
             "interface":             In(SuperSpeedEndpointInterface.Signature()),
         })
@@ -471,7 +484,7 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
         handshakes_out = interface.handshakes_out
         rx             = interface.rx
         header         = interface.rx_header
-        out_stream     = self.stream
+        out_stream     = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=32, valid_width=4)
 
         MPS        = self._max_packet_size
         SLOTS      = self._slots

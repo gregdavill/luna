@@ -11,6 +11,7 @@ from amaranth.lib        import wiring
 from amaranth.lib.wiring import In, Out
 
 from ...stream                         import StreamInterface
+from ...stream.future                  import stream_port, luna_stream
 from ..usb2.device                     import USBDevice
 from ..usb2.request                    import USBRequestHandler, StallOnlyRequestHandler
 from ..usb2.endpoints.stream           import USBStreamInEndpoint, USBStreamOutEndpoint
@@ -96,6 +97,9 @@ class USBSerialDevice(wiring.Component):
 
     max_packet_size: int in {64, 246, 512}, optional
         The maximum packet size for communications.
+    stream_api: "luna" or "amaranth"
+        Whether :attr:``rx`` and :attr:``tx`` are LUNA streams (the default) or ``amaranth.lib.stream``
+        streams of :class:`~luna.gateware.stream.future.Packet` payloads (``first``, ``last`` and ``data``).
     """
 
     _STATUS_ENDPOINT_NUMBER = 3
@@ -104,7 +108,7 @@ class USBSerialDevice(wiring.Component):
     def __init__(self, *, bus, idVendor, idProduct,
             manufacturer_string="LUNA",
             product_string="USB-to-serial",
-            serial_number="", max_packet_size=64):
+            serial_number="", max_packet_size=64, stream_api="luna"):
 
         self._bus                 = bus
         self._idVendor            = idVendor
@@ -113,11 +117,12 @@ class USBSerialDevice(wiring.Component):
         self._product_string      = product_string
         self._serial_number       = serial_number
         self._max_packet_size     = max_packet_size
+        self._stream_api          = stream_api
 
         super().__init__({
             "connect":  In(1),
-            "rx":       Out(StreamInterface.Signature()),
-            "tx":       In(StreamInterface.Signature()),
+            "rx":       stream_port(Out, stream_api=stream_api),
+            "tx":       stream_port(In, stream_api=stream_api),
         })
 
 
@@ -241,9 +246,11 @@ class USBSerialDevice(wiring.Component):
         usb.add_endpoint(serial_tx_endpoint)
 
         # Connect up our I/O.
+        tx = luna_stream(m, self.tx, stream_api=self._stream_api, name="tx")
+        rx = luna_stream(m, self.rx, stream_api=self._stream_api, name="rx")
         m.d.comb += [
-            serial_tx_endpoint.stream  .stream_eq(self.tx),
-            self.rx                    .stream_eq(serial_rx_endpoint.stream),
+            serial_tx_endpoint.stream  .stream_eq(tx),
+            rx                         .stream_eq(serial_rx_endpoint.stream),
             usb.connect                .eq(self.connect)
         ]
 

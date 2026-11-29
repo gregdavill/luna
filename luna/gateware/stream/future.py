@@ -141,3 +141,56 @@ class RFC61ToStream(wiring.Component):
             self.sink.ready        .eq(self.source.ready),
         ]
         return m
+
+
+#
+# Endpoint stream ports, as LUNA streams or as Amaranth streams.
+#
+
+STREAM_APIS = ("luna", "amaranth")
+
+
+def stream_port(flow, *, stream_api="luna", luna_signature=None, payload_width=8, valid_width=1):
+    """ The signature member for a stream port that is a LUNA stream or an Amaranth stream.
+
+    Parameters
+    ----------
+    flow: wiring.In or wiring.Out
+        The port's flow: In for a stream into the component, Out for a stream out of it.
+    stream_api: "luna" or "amaranth"
+        "luna" for a LUNA stream (``luna_signature``, by default a :class:`StreamInterface` of
+        ``payload_width`` and ``valid_width``); "amaranth" for an ``amaranth.lib.stream`` stream of
+        :class:`Packet` payloads, with a lane mask if ``valid_width`` is more than one.
+    """
+    if stream_api == "luna":
+        if luna_signature is None:
+            from . import StreamInterface
+            luna_signature = StreamInterface.Signature(payload_width=payload_width, valid_width=valid_width)
+        return flow(luna_signature)
+    elif stream_api == "amaranth":
+        return flow(stream.Signature(Packet(unsigned(payload_width), mask=valid_width if valid_width > 1 else None)))
+    raise ValueError(f"stream_api must be one of {STREAM_APIS}, not {stream_api!r}")
+
+
+def luna_stream(m, port, *, stream_api="luna", payload_width=8, valid_width=1, name="stream"):
+    """ The LUNA stream that a component's logic uses for its stream port ``port``.
+
+    For a LUNA stream port, that's the port. For an Amaranth stream port, it's a LUNA stream adapted to
+    the port (with :class:`RFC61ToStream` for a port into the component, which is a flipped interface,
+    or :class:`StreamToRFC61` for one out of it), added to ``m`` as a submodule named after ``name``.
+    """
+    if stream_api == "luna":
+        return port
+    elif stream_api != "amaranth":
+        raise ValueError(f"stream_api must be one of {STREAM_APIS}, not {stream_api!r}")
+
+    if isinstance(port, wiring.FlippedInterface):
+        adapter = RFC61ToStream(payload_width=payload_width, valid_width=valid_width)
+        m.submodules[f"{name}_adapter"] = adapter
+        wiring.connect(m, wiring.flipped(port), adapter.sink)
+        return adapter.source
+    else:
+        adapter = StreamToRFC61(payload_width=payload_width, valid_width=valid_width)
+        m.submodules[f"{name}_adapter"] = adapter
+        wiring.connect(m, adapter.source, wiring.flipped(port))
+        return adapter.sink
