@@ -10,6 +10,7 @@ from amaranth import *
 from usb_protocol.emitters    import DeviceDescriptorCollection
 from usb_protocol.types       import USBRequestType, USBDirection
 
+from ...stream                import SuperSpeedStreamInterface
 from ..protocol.endpoint      import SuperSpeedEndpointInterface
 from ..application.request    import SuperSpeedRequestHandlerInterface, SuperSpeedSetupDecoder
 from ..application.request    import SuperSpeedRequestHandlerMultiplexer, StallOnlyRequestHandler
@@ -159,10 +160,8 @@ class USB3ControlEndpoint(Elaboratable):
 
         # The remainder of our signals are always hooked up.
         m.d.comb += [
-            # Transmit. Note that our transmit direction is always set to OUT; even though we're
-            # sending data to the host, per [USB3.2r1: 8.12.2].
-            interface.tx                   .stream_eq(request_interface.tx),
-            interface.tx_length            .eq(request_interface.tx_length),
+            # Transmit (the stream and its length: below). Note that our transmit direction is always
+            # set to OUT; even though we're sending data to the host, per [USB3.2r1: 8.12.2].
             interface.tx_sequence_number   .eq(0),
             interface.tx_endpoint_number   .eq(self._endpoint_number),
             interface.tx_direction         .eq(USBDirection.OUT),
@@ -184,6 +183,45 @@ class USB3ControlEndpoint(Elaboratable):
             interface.endpoint_sequence_reset  .eq(request_interface.endpoint_sequence_reset),
 
         ]
+
+        #
+        # Transmit: through a two-entry (skid) buffer, with the packet length alongside each word. A
+        # handler's `valid` then ends in a register, and its `ready` is one: otherwise the endpoint
+        # multiplexer, which picks the control endpoint by its `valid`, and our request multiplexer,
+        # which routes `ready` by the handlers' `valid`, form one path from a handler's state back
+        # into it (125MHz timing).
+        #
+        tx_in       = request_interface.tx
+        tx_out      = interface.tx
+        skid        = SuperSpeedStreamInterface()
+        skid_length = Signal.like(interface.tx_length)
+        skid_full   = Signal()
+        m.d.comb += tx_in.ready.eq(~skid_full)
+
+        with m.If(~tx_out.valid.any() | tx_out.ready):
+            with m.If(skid_full):
+                m.d.ss += [
+                    tx_out               .stream_eq(skid, omit={'ready'}),
+                    interface.tx_length  .eq(skid_length),
+                    skid_full            .eq(0),
+                ]
+            with m.Else():
+                m.d.ss += [
+                    tx_out               .stream_eq(tx_in, omit={'ready'}),
+                    interface.tx_length  .eq(request_interface.tx_length),
+                ]
+        with m.Elif(tx_in.valid.any() & ~skid_full):
+            m.d.ss += [
+                skid                     .stream_eq(tx_in, omit={'ready'}),
+                skid_length              .eq(request_interface.tx_length),
+                skid_full                .eq(1),
+            ]
+
+        # A SETUP abandons the request in progress: drop any of its words still buffered here, as
+        # the standard request handler drops its own.
+        with m.If(setup_decoder.packet.received):
+            m.d.ss += [tx_out.valid.eq(0), skid_full.eq(0)]
+
 
         #
         # Data sequence handling.

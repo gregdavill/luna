@@ -55,9 +55,11 @@ class ControlEndpointSetupAckTest(unittest.TestCase):
         self.assertEqual(result["sequence"], 1)
 
 
-def control_in(setup_words, length):
+def control_in(setup_words, length, *, abandoned=None):
     """ Runs a control IN transfer through the standard request handler; returns the SETUP
-    ACK's NumP, the data stage's bytes and the status ACK's NumP. """
+    ACK's NumP, the data stage's bytes and the status ACK's NumP. ``abandoned``: the SETUP words
+    of a request run first, whose data stage the transmitter doesn't take before the host gives up
+    on it (its words are left in the endpoint's buffers). """
     collection = descriptors(max_burst=8)
     dut = USB3ControlEndpoint()
     dut.add_request_handler(StandardRequestHandler(collection))
@@ -71,16 +73,14 @@ def control_in(setup_words, length):
                 await ctx.tick("ss")
         return None
 
-    async def testbench(ctx):
-        iface = dut.interface
-        ctx.set(iface.tx.ready, 1)
-
+    async def setup(ctx, words):
         # SETUP DP (2 words), then its verdict.
+        iface = dut.interface
         ctx.set(iface.rx_header.setup, 1)
-        for i, word in enumerate(setup_words):
+        for i, word in enumerate(words):
             ctx.set(iface.rx.valid, 0b1111)
             ctx.set(iface.rx.first, i == 0)
-            ctx.set(iface.rx.last, i == len(setup_words) - 1)
+            ctx.set(iface.rx.last, i == len(words) - 1)
             ctx.set(iface.rx.data, word)
             await ctx.tick("ss")
         ctx.set(iface.rx.valid, 0)
@@ -88,15 +88,31 @@ def control_in(setup_words, length):
         await ctx.tick("ss")
         ctx.set(iface.rx_complete, 0)
         ctx.set(iface.rx_header.setup, 0)
-        result["setup_nump"] = await wait_ack(ctx)
+        nump = await wait_ack(ctx)
         await ctx.tick("ss")
+        return nump
 
+    async def request_data(ctx):
         # Data stage: the host's ACK TP asking for a packet.
+        iface = dut.interface
         ctx.set(iface.handshakes_in.endpoint_number, 0)
         ctx.set(iface.handshakes_in.number_of_packets, 1)
         ctx.set(iface.handshakes_in.ack_received, 1)
         await ctx.tick("ss")
         ctx.set(iface.handshakes_in.ack_received, 0)
+
+    async def testbench(ctx):
+        iface = dut.interface
+        if abandoned is not None:
+            await setup(ctx, abandoned)
+            await request_data(ctx)
+            for _ in range(30):
+                await ctx.tick("ss")
+
+        # (The transmitter takes words from the data stage on: any left over would be sent first.)
+        result["setup_nump"] = await setup(ctx, setup_words)
+        ctx.set(iface.tx.ready, 1)
+        await request_data(ctx)
         data = bytearray()
         for _ in range(200):
             valid = ctx.get(iface.tx.valid)
@@ -128,6 +144,15 @@ class ControlTransferTest(unittest.TestCase):
     def test_get_device_descriptor(self):
         # GET_DESCRIPTOR(Device), wLength 18.
         result, collection = control_in([0x01000680, 0x00120000], 18)
+        self.assertEqual(result["setup_nump"], 1, result)
+        self.assertEqual(result["data"], bytes(collection.get_descriptor_bytes(1)), result)
+        self.assertEqual(result["status_nump"], 1, result)
+
+    def test_abandoned_descriptor_is_dropped(self):
+        # A GET_DESCRIPTOR(Configuration) left with its words buffered, then GET_DESCRIPTOR(Device):
+        # the new data stage is the device descriptor alone.
+        result, collection = control_in([0x01000680, 0x00120000], 18,
+            abandoned=[0x02000680, 0x00FF0000])
         self.assertEqual(result["setup_nump"], 1, result)
         self.assertEqual(result["data"], bytes(collection.get_descriptor_bytes(1)), result)
         self.assertEqual(result["status_nump"], 1, result)
