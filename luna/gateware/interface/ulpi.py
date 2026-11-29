@@ -39,7 +39,16 @@ class ULPIRegisterWindow(Elaboratable):
         # ULPI signals:
         I: ulpi_data_in[8]   -- input value of the ULPI data lines
         O: ulpi_data_out[8]  -- output value of the ULPI data lines
-        O: ulpi_out_en       -- true iff we're trying to drive the ULPI data lines
+        O: ulpi_out_req      -- true iff we're trying to drive the ULPI data lines
+        I: ulpi_dir          -- the ULPI DIR signal
+        I: ulpi_next         -- the ULPI NXT signal
+        O: ulpi_stop         -- the ULPI STP signal
+
+        # The values ulpi_data_out, ulpi_out_req and ulpi_stop take in the next cycle. The outputs are
+        # registered copies of these, so a design sharing the bus can register them itself:
+        O: ulpi_data_out_next[8]
+        O: ulpi_out_req_next
+        O: ulpi_stop_next
 
         # Controller signals:
         O: busy              -- indicates when the register window is busy processing a transaction
@@ -70,6 +79,10 @@ class ULPIRegisterWindow(Elaboratable):
         self.ulpi_next     = Signal()
         self.ulpi_stop     = Signal()
 
+        self.ulpi_data_out_next = Signal(8)
+        self.ulpi_out_req_next  = Signal()
+        self.ulpi_stop_next     = Signal()
+
         self.busy          = Signal()
         self.address       = Signal(6)
         self.done          = Signal()
@@ -87,11 +100,18 @@ class ULPIRegisterWindow(Elaboratable):
         current_address = Signal(6)
         current_write   = Signal(8)
 
-        # Keep our control signals low unless explicitly asserted.
+        # Our bus outputs are registered. The states below set their next values: the data lines
+        # hold their value, and our control signals stay low unless explicitly asserted.
+        m.d.comb += [
+            self.ulpi_data_out_next .eq(self.ulpi_data_out),
+            self.ulpi_out_req_next  .eq(0),
+            self.ulpi_stop_next     .eq(0),
+        ]
         m.d.usb += [
-            self.ulpi_out_req.eq(0),
-            self.ulpi_stop   .eq(0),
-            self.done        .eq(0)
+            self.ulpi_data_out .eq(self.ulpi_data_out_next),
+            self.ulpi_out_req  .eq(self.ulpi_out_req_next),
+            self.ulpi_stop     .eq(self.ulpi_stop_next),
+            self.done          .eq(0)
         ]
 
         with m.FSM(domain="usb") as fsm:
@@ -108,7 +128,7 @@ class ULPIRegisterWindow(Elaboratable):
                 # operation, as the controller should handle this,
                 # but it cleans up the output in our tests and allows
                 # this unit to be used standalone.
-                m.d.usb += self.ulpi_data_out.eq(0)
+                m.d.comb += self.ulpi_data_out_next.eq(0)
 
                 # Constantly latch in our arguments while IDLE.
                 # We'll stop latching these in as soon as we're busy.
@@ -135,9 +155,9 @@ class ULPIRegisterWindow(Elaboratable):
                     m.next = 'SEND_READ_ADDRESS'
 
                     # Once it is, start sending our command.
-                    m.d.usb += [
-                        self.ulpi_data_out .eq(self.COMMAND_REG_READ | self.address),
-                        self.ulpi_out_req  .eq(1)
+                    m.d.comb += [
+                        self.ulpi_data_out_next .eq(self.COMMAND_REG_READ | self.address),
+                        self.ulpi_out_req_next  .eq(1)
                     ]
 
 
@@ -146,21 +166,21 @@ class ULPIRegisterWindow(Elaboratable):
             # to come into this state writing, as we need to lead with a
             # bus-turnaround cycle.
             with m.State('SEND_READ_ADDRESS'):
-                m.d.usb += self.ulpi_out_req.eq(1)
+                m.d.comb += self.ulpi_out_req_next.eq(1)
 
                 # If DIR has become asserted, we're being interrupted.
                 # We'll have to restart the read after the interruption is over.
                 with m.If(self.ulpi_dir):
                     m.next = 'START_READ'
-                    m.d.usb += self.ulpi_out_req.eq(0)
+                    m.d.comb += self.ulpi_out_req_next.eq(0)
 
                 # If NXT becomes asserted without us being interrupted by
                 # DIR, then the PHY has accepted the read. Release our write
                 # request, so the next cycle can properly act as a bus turnaround.
                 with m.Elif(self.ulpi_next):
-                    m.d.usb += [
-                        self.ulpi_out_req  .eq(0),
-                        self.ulpi_data_out .eq(0),
+                    m.d.comb += [
+                        self.ulpi_out_req_next  .eq(0),
+                        self.ulpi_data_out_next .eq(0),
                     ]
                     m.next = 'READ_TURNAROUND'
 
@@ -194,61 +214,59 @@ class ULPIRegisterWindow(Elaboratable):
                     m.next = 'SEND_WRITE_ADDRESS'
 
                     # Once it is, start sending our command.
-                    m.d.usb += [
-                        self.ulpi_data_out .eq(self.COMMAND_REG_WRITE | self.address),
-                        self.ulpi_out_req  .eq(1)
+                    m.d.comb += [
+                        self.ulpi_data_out_next .eq(self.COMMAND_REG_WRITE | self.address),
+                        self.ulpi_out_req_next  .eq(1)
                     ]
 
             # SEND_WRITE_ADDRESS: Continue sending the write address until the
             # target device accepts it.
             with m.State('SEND_WRITE_ADDRESS'):
-                m.d.usb += self.ulpi_out_req.eq(1)
+                m.d.comb += self.ulpi_out_req_next.eq(1)
 
                 # If DIR has become asserted, we're being interrupted.
                 # We'll have to restart the write after the interruption is over.
                 with m.If(self.ulpi_dir):
                     m.next = 'START_WRITE'
-                    m.d.usb += self.ulpi_out_req.eq(0)
+                    m.d.comb += self.ulpi_out_req_next.eq(0)
 
                 # Hold our address until the PHY has accepted the command;
                 # and then move to presenting the PHY with the value to be written.
                 with m.Elif(self.ulpi_next):
-                    m.d.usb += self.ulpi_data_out.eq(self.write_data)
+                    m.d.comb += self.ulpi_data_out_next.eq(self.write_data)
                     m.next = 'HOLD_WRITE'
 
 
             # Hold the write data on the bus until the device acknowledges it.
             with m.State('HOLD_WRITE'):
-                m.d.usb += self.ulpi_out_req.eq(1)
+                m.d.comb += self.ulpi_out_req_next.eq(1)
 
                 # Handle interruption.
                 with m.If(self.ulpi_dir):
                     m.next = 'START_WRITE'
-                    m.d.usb += self.ulpi_out_req.eq(0)
+                    m.d.comb += self.ulpi_out_req_next.eq(0)
 
                 # Hold the data present until the device has accepted it.
                 # Once it has, pulse STP for a cycle to complete the transaction.
                 with m.Elif(self.ulpi_next):
-                    m.d.usb += [
-                        self.ulpi_data_out.eq(0),
-                        self.ulpi_stop.eq(1),
+                    m.d.comb += [
+                        self.ulpi_data_out_next.eq(0),
+                        self.ulpi_stop_next.eq(1),
                     ]
                     m.next = 'STOPPING'
 
             with m.State('STOPPING'):
-                m.d.usb += self.ulpi_stop.eq(0)
+                m.d.comb += self.ulpi_stop_next.eq(0)
 
                 # Check again for interruption since DIR may have
                 # been asserted during the previous cycle.
                 with m.If(self.ulpi_dir):
                     m.next = 'START_WRITE'
-                    m.d.usb += self.ulpi_out_req.eq(0)
+                    m.d.comb += self.ulpi_out_req_next.eq(0)
 
                 with m.Else():
-                    m.d.usb += [
-                        self.ulpi_out_req.eq(0),
-                        self.done.eq(1)
-                    ]
+                    m.d.comb += self.ulpi_out_req_next.eq(0)
+                    m.d.usb  += self.done.eq(1)
                     m.next = 'IDLE'
 
         return m
@@ -528,6 +546,11 @@ class ULPIControlTranslator(Elaboratable):
 class ULPITransmitTranslator(Elaboratable):
     """ Accepts UTMI transmit signals, and converts them into ULPI equivalents.
 
+    The ULPI outputs are registered. The PHY takes the byte on the bus at each clock edge with NXT
+    high, and the next byte must be on the bus in the following cycle; so we take each byte from
+    tx_data as it's loaded onto the bus, a byte ahead of the PHY. A transmission's first byte
+    is taken with the transmit command that carries its PID, before the PHY accepts the command.
+
     I/O port:
         I: tx_data[8]      -- The data to be transmitted.
         I: tx_valid        -- Driven high to indicate we're trying to transmit.
@@ -542,6 +565,12 @@ class ULPITransmitTranslator(Elaboratable):
         O: ulpi_out_req    -- Asserted when we're trying to drive the ULPI data lines.
         I: ulpi_nxt        -- The NXT signal for the relevant ULPI bus.
         O: ulpi_stp        -- The STP signal for the relevant ULPI bus.
+
+        # The values ulpi_data_out, ulpi_out_req and ulpi_stp take in the next cycle. The outputs are
+        # registered copies of these, so a design sharing the bus can register them itself:
+        O: ulpi_data_out_next[8]
+        O: ulpi_out_req_next
+        O: ulpi_stp_next
 
         O: busy            -- True iff this module is using the bus.
     """
@@ -572,6 +601,10 @@ class ULPITransmitTranslator(Elaboratable):
         self.ulpi_nxt        = Signal()
         self.ulpi_stp        = Signal()
 
+        self.ulpi_out_req_next  = Signal()
+        self.ulpi_data_out_next = Signal.like(self.tx_data)
+        self.ulpi_stp_next      = Signal()
+
         self.busy            = Signal()
 
 
@@ -579,71 +612,105 @@ class ULPITransmitTranslator(Elaboratable):
         m = Module()
         bit_stuffing_disabled = (self.op_mode == self.OP_MODE_NO_BIT_STUFFING)
 
+        # Our bus outputs are registered. The states below set their next values: by default, the
+        # byte on the bus stays there, and STP stays low.
+        m.d.comb += [
+            self.ulpi_data_out_next .eq(self.ulpi_data_out),
+            self.ulpi_out_req_next  .eq(self.ulpi_out_req),
+            self.ulpi_stp_next      .eq(0),
+        ]
+        m.d.usb += [
+            self.ulpi_data_out .eq(self.ulpi_data_out_next),
+            self.ulpi_out_req  .eq(self.ulpi_out_req_next),
+            self.ulpi_stp      .eq(self.ulpi_stp_next),
+        ]
+
+        # The transmission ends when tx_valid falls; the byte on the bus is then its last. We keep
+        # track of this, so a new transmission can't start until we've stopped this one.
+        tx_ended = Signal()
+        with m.If(~self.busy):
+            m.d.usb += tx_ended.eq(0)
+        with m.Elif(~self.tx_valid):
+            m.d.usb += tx_ended.eq(1)
+
+        def replace_taken_byte():
+            """ The PHY is taking the byte on the bus: follow it with the next byte, or with STP. """
+
+            with m.If(self.tx_valid & ~tx_ended):
+                m.d.comb += [
+                    self.ulpi_data_out_next .eq(self.tx_data),
+                    self.tx_ready           .eq(1),
+                ]
+                m.next = 'TRANSMIT'
+
+            # Once the transmission has ended, we'll need to issue a ULPI stop for a single cycle.
+            # [ULPI: 3.8.2.2]
+            with m.Else():
+                m.d.comb += self.ulpi_stp_next.eq(1)
+
+                # If we've disabled bit stuffing, we'll want to terminate by generating a bit-stuff
+                # error: drive 0xFF as we stop. [ULPI: 3.8.2.3]
+                with m.If(bit_stuffing_disabled):
+                    m.d.comb += self.ulpi_data_out_next.eq(0xFF)
+
+                # Otherwise, we'll generate a normal stop.
+                with m.Else():
+                    m.d.comb += self.ulpi_data_out_next.eq(0)
+
+                m.next = 'STOP'
+
+
         with m.FSM(domain="usb") as fsm:
 
             # Mark ourselves as busy whenever we're not in idle.
             m.d.comb += self.busy.eq(~fsm.ongoing('IDLE'))
 
-            # IDLE: our transmitter is ready and
+            # IDLE: our transmitter is ready for a new transmission.
             with m.State('IDLE'):
-                m.d.comb += self.ulpi_stp.eq(0)
 
                 # Start once a transmit is started, and we can access the bus.
                 with m.If(self.tx_valid & self.bus_idle):
+                    m.d.comb += self.ulpi_out_req_next.eq(1)
 
-                    # If bit-stuffing is disabled, we'll need to prefix our transmission with a NOPID command.
-                    # In this case, we'll never accept the first byte (as we're not ready to transmit it, yet),
-                    # and thus TxReady will always be 0.
+                    # If bit-stuffing is disabled, we'll need to prefix our transmission with a NOPID
+                    # command. Our first byte follows the command, so we don't accept it yet.
                     with m.If(bit_stuffing_disabled):
-                        m.d.usb  += self.ulpi_out_req.eq(1),
-                        m.d.comb += [
-                            self.ulpi_data_out .eq(self.TRANSMIT_COMMAND),
-                            self.tx_ready      .eq(0)
-                        ]
+                        m.d.comb += self.ulpi_data_out_next.eq(self.TRANSMIT_COMMAND)
 
-                    # Otherwise, this transmission starts with a PID. Extract the PID from the first data byte
-                    # and present it as part of the Transmit Command. In this case, the NXT signal is
-                    # has the same meaning as the UTMI TxReady signal; and can be passed along directly.
+                    # Otherwise, this transmission starts with a PID. Extract the PID from the first data
+                    # byte and present it as part of the Transmit Command; the command carries that byte,
+                    # so we accept it now.
                     with m.Else():
-                        m.d.usb  += self.ulpi_out_req.eq(1),
                         m.d.comb += [
-                            self.ulpi_data_out .eq(self.TRANSMIT_COMMAND | self.tx_data[0:4]),
-                            self.tx_ready      .eq(self.ulpi_nxt)
+                            self.ulpi_data_out_next .eq(self.TRANSMIT_COMMAND | self.tx_data[0:4]),
+                            self.tx_ready           .eq(1),
                         ]
 
-
-                    # Once the PHY has accepted the command byte, we're ready to move into our main transmit state.
-                    with m.If(self.ulpi_nxt):
-                        m.next = 'TRANSMIT'
+                    m.next = 'COMMAND'
 
 
-            # TRANSMIT: we're in the body of a transmit; the UTMI and ULPI interface signals
-            # are roughly equivalent; we'll just pass them through.
+            # COMMAND: our transmit command is on the bus; wait for the PHY to accept it. If the PHY
+            # takes the bus first, it'll ignore our command, and we'll present it again once the bus
+            # is ours.
+            with m.State('COMMAND'):
+                with m.If(self.ulpi_nxt & self.bus_idle):
+                    replace_taken_byte()
+
+
+            # TRANSMIT: we're in the body of a transmit; each time the PHY takes a byte, we present
+            # the next.
             with m.State('TRANSMIT'):
+                with m.If(self.ulpi_nxt):
+                    replace_taken_byte()
+
+
+            # STOP: STP is on the bus for this cycle; then we release the bus.
+            with m.State('STOP'):
                 m.d.comb += [
-                    self.ulpi_data_out .eq(self.tx_data),
-                    self.tx_ready      .eq(self.ulpi_nxt),
-                    self.ulpi_stp      .eq(0),
+                    self.ulpi_data_out_next .eq(0),
+                    self.ulpi_out_req_next  .eq(0),
                 ]
-
-                # Once the transmission has ended, we'll need to issue a ULPI stop.
-                with m.If(~self.tx_valid):
-                    m.d.usb += self.ulpi_out_req.eq(0),
-                    m.next = 'IDLE'
-
-                    # STOP: our packet has just terminated; we'll generate a ULPI stop event for a single cycle.
-                    # [ULPI: 3.8.2.2]
-                    m.d.comb += self.ulpi_stp.eq(1)
-
-                    # If we've disabled bit stuffing, we'll want to termainate by generating a bit-stuff error.
-                    with m.If(bit_stuffing_disabled):
-
-                        # Drive 0xFF as we stop, to generate a bit-stuff error. [ULPI: 3.8.2.3]
-                        m.d.comb += self.ulpi_data_out .eq(0xFF)
-
-                    # Otherwise, we'll generate a normal stop.
-                    with m.Else():
-                        m.d.comb += self.ulpi_data_out .eq(0)
+                m.next = 'IDLE'
 
 
         return m
@@ -898,18 +965,22 @@ class UTMITranslator(Elaboratable):
         # Control our the source of our ULPI data output.
         # If a transmit request is active, prioritize that over
         # any register reads/writes.
-        with m.If(transmit_translator.ulpi_out_req):
-            m.d.comb += [
-                self.ulpi.data.o  .eq(transmit_translator.ulpi_data_out),
-                self.ulpi.stp.o   .eq(transmit_translator.ulpi_stp)
+        #
+        # We drive the data and STP lines straight from registers, loaded with the values our
+        # components' outputs take in the next cycle. Lines driven from logic glitch while the
+        # logic's inputs settle after each clock edge.
+        with m.If(transmit_translator.ulpi_out_req_next):
+            m.d.usb += [
+                self.ulpi.data.o  .eq(transmit_translator.ulpi_data_out_next),
+                self.ulpi.stp.o   .eq(transmit_translator.ulpi_stp_next)
             ]
         # Otherwise, yield control to the register handler.
         # This is a slight optimization: since it properly generates NOPs
         # while not in use, we can let it handle idle, as well, saving a mux.
         with m.Else():
-            m.d.comb += [
-                self.ulpi.data.o  .eq(register_window.ulpi_data_out),
-                self.ulpi.stp.o   .eq(register_window.ulpi_stop)
+            m.d.usb += [
+                self.ulpi.data.o  .eq(register_window.ulpi_data_out_next),
+                self.ulpi.stp.o   .eq(register_window.ulpi_stop_next)
             ]
 
 
