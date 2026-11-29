@@ -13,6 +13,8 @@ import logging
 from luna                      import configure_default_logging
 
 from amaranth                  import Signal, Module, Elaboratable, Const, Array, Mux
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.wiring import connect, flipped
 from ...utils                  import unflipped
 from usb_protocol.emitters     import DeviceDescriptorCollection
@@ -43,7 +45,7 @@ TEST_PACKET_BYTES = [0xC3] + [0x00] * 9 + [0xAA] * 8 + [0xEE] * 8 + [0xFE] + [0x
 TEST_PACKET_GAP = 64
 
 
-class USBDevice(Elaboratable):
+class USBDevice(wiring.Component):
     """ Core gateware common to all LUNA USB2 devices.
 
     The ``USBDevice`` module contains the low-level communications hardware necessary to implement a USB device;
@@ -137,23 +139,22 @@ class USBDevice(Elaboratable):
             self.always_fs  = True
             self.data_clock = 12e6
 
-        #
-        # I/O port
-        #
-        self.connect           = Signal()
-        self.low_speed_only    = Signal()
-        self.full_speed_only   = Signal()
+        super().__init__({
+            "connect":            In(1),
+            "low_speed_only":     In(1),
+            "full_speed_only":    In(1),
 
-        self.frame_number      = Signal(11)
-        self.microframe_number = Signal(3)
-        self.sof_detected      = Signal()
-        self.new_frame         = Signal()
-        self.reset_detected    = Signal()
+            "frame_number":       Out(11),
+            "microframe_number":  Out(3),
+            "sof_detected":       Out(1),
+            "new_frame":          Out(1),
+            "reset_detected":     Out(1),
 
-        self.speed             = Signal(2)
-        self.suspended         = Signal()
-        self.tx_activity_led   = Signal()
-        self.rx_activity_led   = Signal()
+            "speed":              Out(2),
+            "suspended":          Out(1),
+            "tx_activity_led":    Out(1),
+            "rx_activity_led":    Out(1),
+        })
 
         #
         # Internals.

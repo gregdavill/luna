@@ -7,6 +7,8 @@
 """ Core stream definitions. """
 
 from amaranth          import Elaboratable, Signal, Module, DomainRenamer
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib      import wiring
 from amaranth.lib.wiring import Out
 
@@ -126,7 +128,7 @@ class USBOutStreamInterface(wiring.PureInterface):
 
 
 
-class USBOutStreamBoundaryDetector(Elaboratable):
+class USBOutStreamBoundaryDetector(wiring.Component):
     """ Gateware that detects USBOutStream packet boundaries, and generates First and Last signals.
 
     As UTMI/ULPI do not denote the last byte of a packet; this module injects two bytes of delay in
@@ -170,20 +172,19 @@ class USBOutStreamBoundaryDetector(Elaboratable):
 
         self._domain = domain
 
-        #
-        # I/O port
-        #
-        self.unprocessed_stream = USBOutStreamInterface()
-        self.processed_stream   = USBOutStreamInterface()
+        super().__init__({
+            "unprocessed_stream":  In(USBOutStreamInterface.Signature()),
+            "processed_stream":    Out(USBOutStreamInterface.Signature()),
 
-        self.complete_in        = Signal()
-        self.invalid_in         = Signal()
+            "complete_in":         In(1),
+            "invalid_in":          In(1),
 
-        self.complete_out       = Signal()
-        self.invalid_out        = Signal()
+            "complete_out":        Out(1),
+            "invalid_out":         Out(1),
 
-        self.first              = Signal()
-        self.last               = Signal()
+            "first":               Out(1),
+            "last":                Out(1),
+        })
 
 
     def elaborate(self, platform):

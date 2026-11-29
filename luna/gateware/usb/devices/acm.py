@@ -7,6 +7,8 @@
 """ Pre-made gateware that implements CDC-ACM serial. """
 
 from amaranth                          import Elaboratable, Module, Signal
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from ...stream                         import StreamInterface
 from ..usb2.device                     import USBDevice
@@ -60,7 +62,7 @@ class ACMRequestHandlers(USBRequestHandler):
         return m
 
 
-class USBSerialDevice(Elaboratable):
+class USBSerialDevice(wiring.Component):
     """ Device that acts as a CDC-ACM 'serial converter'.
 
     Exposes a stream interface.
@@ -112,12 +114,11 @@ class USBSerialDevice(Elaboratable):
         self._serial_number       = serial_number
         self._max_packet_size     = max_packet_size
 
-        #
-        # I/O port
-        #
-        self.connect = Signal()
-        self.rx      = StreamInterface()
-        self.tx      = StreamInterface()
+        super().__init__({
+            "connect":  In(1),
+            "rx":       Out(StreamInterface.Signature()),
+            "tx":       In(StreamInterface.Signature()),
+        })
 
 
     def create_descriptors(self):

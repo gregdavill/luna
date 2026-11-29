@@ -9,6 +9,8 @@ import struct
 import functools
 
 from amaranth                                import Cat, DomainRenamer, Elaboratable, Module, Signal
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.memory                     import Memory
 from usb_protocol.emitters.descriptors       import DeviceDescriptorCollection
 from usb_protocol.types.descriptors.standard import StandardDescriptorNumbers
@@ -34,7 +36,7 @@ class USBDescriptorStreamGenerator(ConstantStreamGenerator):
 
 
 
-class GetDescriptorHandlerDistributed(Elaboratable):
+class GetDescriptorHandlerDistributed(wiring.Component):
     """ Gateware that handles responding to GetDescriptor requests.
 
     Currently does not support descriptors in multiple languages.
@@ -61,17 +63,16 @@ class GetDescriptorHandlerDistributed(Elaboratable):
         self._descriptors = descriptor_collection
         self._max_packet_length = max_packet_length
 
-        #
-        # I/O port
-        #
-        self.value          = Signal(16)
-        self.length         = Signal(16)
+        super().__init__({
+            "value":           In(16),
+            "length":          In(16),
 
-        self.start          = Signal()
-        self.start_position = Signal(11)
+            "start":           In(1),
+            "start_position":  In(11),
 
-        self.tx             = USBInStreamInterface()
-        self.stall          = Signal()
+            "tx":              Out(USBInStreamInterface.Signature()),
+            "stall":           Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -142,7 +143,7 @@ class GetDescriptorHandlerDistributed(Elaboratable):
         return m
 
 
-class GetDescriptorHandlerBlock(Elaboratable):
+class GetDescriptorHandlerBlock(wiring.Component):
     """ Gateware that handles responding to GetDescriptor requests.
 
     Currently does not support descriptors in multiple languages.
@@ -181,17 +182,16 @@ class GetDescriptorHandlerBlock(Elaboratable):
         self._max_packet_length  = max_packet_length
         self._domain             = domain
 
-        #
-        # I/O port
-        #
-        self.value          = Signal(16)
-        self.length         = Signal(16)
+        super().__init__({
+            "value":           In(16),
+            "length":          In(16),
 
-        self.start          = Signal()
-        self.start_position = Signal(11)
+            "start":           In(1),
+            "start_position":  In(11),
 
-        self.tx             = USBInStreamInterface()
-        self.stall          = Signal()
+            "tx":              Out(USBInStreamInterface.Signature()),
+            "stall":           Out(1),
+        })
 
 
     @classmethod
@@ -579,21 +579,20 @@ class GetDescriptorHandlerBlock(Elaboratable):
         return m
 
 
-class GetDescriptorHandlerMux(Elaboratable):
+class GetDescriptorHandlerMux(wiring.Component):
     def __init__(self, domain="usb"):
         self._domain        = domain
         self._handlers      = []
-        #
-        # I/O port
-        #
-        self.value          = Signal(16)
-        self.length         = Signal(16)
+        super().__init__({
+            "value":           In(16),
+            "length":          In(16),
 
-        self.start          = Signal()
-        self.start_position = Signal(11)
+            "start":           In(1),
+            "start_position":  In(11),
 
-        self.tx             = USBInStreamInterface()
-        self.stall          = Signal()
+            "tx":              Out(USBInStreamInterface.Signature()),
+            "stall":           Out(1),
+        })
 
     def add_descriptor_handler(self, handler):
         self._handlers.append(handler)

@@ -11,7 +11,8 @@ to your own designs; including the core :class:`USBSuperSpeedDevice` class.
 import logging
 
 from amaranth import *
-from amaranth.lib.wiring import connect, flipped
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out, connect, flipped
 
 from usb_protocol.emitters import DeviceDescriptorCollection
 
@@ -27,7 +28,7 @@ from ..stream              import USBRawSuperSpeedStream, SuperSpeedStreamInterf
 from ...utils              import unflipped
 
 
-class USBSuperSpeedDevice(Elaboratable):
+class USBSuperSpeedDevice(wiring.Component):
     """ Core gateware common to all LUNA USB3 devices. """
 
     def __init__(self, *, phy, sync_frequency=None, ss_disabled_fallback=False, link_layer=None):
@@ -41,27 +42,26 @@ class USBSuperSpeedDevice(Elaboratable):
         # Create a collection of endpoints for this device.
         self._endpoints = []
 
-        #
-        # I/O port
-        #
 
-        # General status signals.
-        self.link_trained   = Signal()
-        self.link_in_reset  = Signal()
+        super().__init__({
+            # General status signals.
+            "link_trained":    Out(1),
+            "link_in_reset":   Out(1),
 
-        # SuperSpeed availability, for a USB 2.0 fallback (ss_disabled_fallback) [USB3.2r1: 10.18]:
-        # connect USB 2.0 while `ss_disabled`. A USB 2.0 bus reset (`usb2_bus_reset`, "ss" domain)
-        # retries SuperSpeed; disconnect USB 2.0 if `ss_training` follows.
-        self.usb2_bus_reset = Signal()
-        self.ss_disabled    = Signal()
-        self.ss_training    = Signal()
+            # SuperSpeed availability, for a USB 2.0 fallback (ss_disabled_fallback) [USB3.2r1: 10.18]:
+            # connect USB 2.0 while `ss_disabled`. A USB 2.0 bus reset (`usb2_bus_reset`, "ss" domain)
+            # retries SuperSpeed; disconnect USB 2.0 if `ss_training` follows.
+            "usb2_bus_reset":  In(1),
+            "ss_disabled":     Out(1),
+            "ss_training":     Out(1),
 
-        # Isochronous timing: the host's bus interval counter (125us intervals) from its ITPs, and a
-        # strobe for each ITP [USB3.2r1: 8.7].
-        self.bus_interval   = Signal(14)
-        self.itp_received   = Signal()
+            # Isochronous timing: the host's bus interval counter (125us intervals) from its ITPs, and a
+            # strobe for each ITP [USB3.2r1: 8.7].
+            "bus_interval":    Out(14),
+            "itp_received":    Out(1),
+        })
 
-        # Temporary, debug signals.
+        # Temporary, debug signals: copies of internal streams (ready included), so not ports.
         self.rx_data_tap         = USBRawSuperSpeedStream()
         self.tx_data_tap         = USBRawSuperSpeedStream()
 

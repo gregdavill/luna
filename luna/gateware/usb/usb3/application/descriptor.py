@@ -6,13 +6,15 @@
 """ Utilities for building USB3 descriptors into gateware. """
 
 from amaranth                          import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from usb_protocol.emitters.descriptors import DeviceDescriptorCollection
 
 from ...stream                         import SuperSpeedStreamInterface
 from ....stream.generator              import ConstantStreamGenerator
 
 
-class GetDescriptorHandler(Elaboratable):
+class GetDescriptorHandler(wiring.Component):
     """ Gateware that handles responding to GetDescriptor requests.
 
     Currently does not support descriptors in multiple languages.
@@ -62,17 +64,16 @@ class GetDescriptorHandler(Elaboratable):
         self._descriptors = descriptor_collection
         self._stream_type = stream_type
 
-        #
-        # I/O port
-        #
-        self.value     = Signal(16)
-        self.length    = Signal(16)
+        super().__init__({
+            "value":      In(16),
+            "length":     In(16),
 
-        self.start     = Signal()
+            "start":      In(1),
 
-        self.tx        = stream_type()
-        self.tx_length = Signal(16)
-        self.stall     = Signal()
+            "tx":         Out((stream_type()).signature),
+            "tx_length":  Out(16),
+            "stall":      Out(1),
+        })
 
 
     def elaborate(self, platform):
