@@ -10,7 +10,8 @@ import functools
 import operator
 
 from amaranth         import Signal, Elaboratable, Module, Cat
-from amaranth.lib.wiring import connect, flipped
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out, connect, flipped
 
 from .packet          import DataCRCInterface, InterpacketTimerInterface, TokenDetectorInterface
 from .packet          import HandshakeExchangeInterface
@@ -19,7 +20,7 @@ from ..stream         import USBInStreamInterface, USBOutStreamInterface
 from ...utils.bus     import OneHotMultiplexer
 
 
-class EndpointInterface:
+class EndpointInterface(wiring.PureInterface):
     """ Interface that connects a USB endpoint module to a USB device.
 
     Many non-control endpoints won't need to use the latter half of this structure;
@@ -87,46 +88,64 @@ class EndpointInterface:
         Interface to our interpacket timer.
     data_crc: DataCRCInterface
         Control connection for our data-CRC unit.
+
+    Directions are given from the device's point of view.
     """
 
-    def __init__(self):
-        self.data_crc              = DataCRCInterface()
-        self.tokenizer             = TokenDetectorInterface()
-        self.timer                 = InterpacketTimerInterface()
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`EndpointInterface`, from the device's point of view. """
 
-        self.speed                 = Signal(2)
+        def __init__(self):
+            super().__init__({
+                "data_crc":                  Out(DataCRCInterface.Signature()),
+                "tokenizer":                 Out(TokenDetectorInterface.Signature()),
+                "timer":                     Out(InterpacketTimerInterface.Signature()),
 
-        self.active_address        = Signal(7)
-        self.address_changed       = Signal()
-        self.new_address           = Signal(7)
+                "speed":                     Out(2),
 
-        self.active_config         = Signal(8)
-        self.config_changed        = Signal()
-        self.new_config            = Signal(8)
+                "active_address":            Out(7),
+                "address_changed":           In(1),
+                "new_address":               In(7),
 
-        self.clear_endpoint_halt_out = Signal(ClearEndpointHaltInterface)
-        self.clear_endpoint_halt_in  = Signal(ClearEndpointHaltInterface)
+                "active_config":             Out(8),
+                "config_changed":            In(1),
+                "new_config":                In(8),
 
-        self.endpoint_halted_out       = Signal(32)
-        self.endpoint_halted_in        = Signal(32)
-        self.endpoint_toggle_reset_out = Signal(32)
-        self.endpoint_toggle_reset_in  = Signal(32)
+                "clear_endpoint_halt_out":   In(ClearEndpointHaltInterface),
+                "clear_endpoint_halt_in":    Out(ClearEndpointHaltInterface),
 
-        self.test_mode_changed         = Signal()
-        self.new_test_mode             = Signal(3)
+                "endpoint_halted_out":       In(32),
+                "endpoint_halted_in":        Out(32),
+                "endpoint_toggle_reset_out": In(32),
+                "endpoint_toggle_reset_in":  Out(32),
 
-        self.rx                    = USBOutStreamInterface()
-        self.rx_complete           = Signal()
-        self.rx_ready_for_response = Signal()
-        self.rx_invalid            = Signal()
-        self.rx_pid_toggle         = Signal(2)
+                "test_mode_changed":         In(1),
+                "new_test_mode":             In(3),
 
-        self.tx                    = USBInStreamInterface()
-        self.tx_pid_toggle         = Signal(2)
+                "rx":                        Out(USBOutStreamInterface.Signature()),
+                "rx_complete":               Out(1),
+                "rx_ready_for_response":     Out(1),
+                "rx_invalid":                Out(1),
+                "rx_pid_toggle":             Out(2),
 
-        self.handshakes_in         = HandshakeExchangeInterface(is_detector=True)
-        self.handshakes_out        = HandshakeExchangeInterface(is_detector=False)
-        self.issue_stall           = Signal()
+                "tx":                        In(USBInStreamInterface.Signature()),
+                "tx_pid_toggle":             In(2),
+
+                "handshakes_in":             Out(HandshakeExchangeInterface.Signature()),
+                "handshakes_out":            In(HandshakeExchangeInterface.Signature()),
+                # (Unused.)
+                "issue_stall":               In(1),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return EndpointInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
 class USBEndpointMultiplexer(Elaboratable):

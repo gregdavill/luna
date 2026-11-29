@@ -6,7 +6,8 @@
 """ Control-request interfacing and gateware for USB3. """
 
 from amaranth               import *
-from amaranth.lib.wiring import connect, flipped
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ...request             import SetupPacket
 from ...stream              import SuperSpeedStreamInterface
@@ -15,7 +16,7 @@ from ..protocol.data        import DataHeaderPacket
 
 from ....utils              import falling_edge_detected
 
-class SuperSpeedRequestHandlerInterface:
+class SuperSpeedRequestHandlerInterface(wiring.PureInterface):
     """ Interface representing a connection between a control endpoint and a request handler.
 
     Attributes
@@ -68,43 +69,60 @@ class SuperSpeedRequestHandlerInterface:
 
     current_configuration: Signal(8), input to handler
         The index of the device's current configuration.
+
+    Directions are given from the control endpoint's point of view.
     """
 
     MAX_PACKET_LENGTH = 1024
 
-    def __init__(self):
-        # Event signaling.
-        self.setup                 = Signal(SetupPacket)
-        self.data_requested        = Signal()
-        self.status_requested      = Signal()
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`SuperSpeedRequestHandlerInterface`, from the control endpoint's point of view. """
 
-        # Receiver interface.
-        self.rx                    = SuperSpeedStreamInterface()
-        self.rx_complete           = Signal()
-        self.rx_invalid            = Signal()
-        self.rx_header             = DataHeaderPacket()
+        def __init__(self):
+            super().__init__({
+                # Event signaling.
+                "setup":                     Out(SetupPacket),
+                "data_requested":            Out(1),
+                "status_requested":          Out(1),
 
-        # Transmitter interface.
-        self.tx                    = SuperSpeedStreamInterface()
-        self.tx_length             = Signal(range(self.MAX_PACKET_LENGTH + 1))
-        self.tx_sequence_number    = Signal(5)
+                # Receiver interface.
+                "rx":                        Out(SuperSpeedStreamInterface.Signature()),
+                "rx_complete":               Out(1),
+                "rx_invalid":                Out(1),
+                "rx_header":                 Out(DataHeaderPacket.get_layout()),
 
-        # Handshake interface.
-        self.handshakes_out        = HandshakeGeneratorInterface()
-        self.handshakes_in         = HandshakeReceiverInterface()
+                # Transmitter interface.
+                "tx":                        In(SuperSpeedStreamInterface.Signature()),
+                "tx_length":                 In(range(SuperSpeedRequestHandlerInterface.MAX_PACKET_LENGTH + 1)),
+                "tx_sequence_number":        In(5),
 
-        # Device state management.
-        self.address_changed       = Signal()
-        self.new_address           = Signal(7)
+                # Handshake interface.
+                "handshakes_out":            Out(HandshakeGeneratorInterface.Signature()),
+                "handshakes_in":             Out(HandshakeReceiverInterface.Signature()),
 
-        # Endpoint state, outputs from handler; one bit per endpoint, 2 x number + direction (IN: 1).
-        # Set for each halted endpoint, and strobed to restart an endpoint's sequence numbers.
-        self.endpoint_halted         = Signal(32)
-        self.endpoint_sequence_reset = Signal(32)
+                # Device state management.
+                "address_changed":           In(1),
+                "new_address":               In(7),
 
-        self.active_config         = Signal(8)
-        self.config_changed        = Signal()
-        self.new_config            = Signal(8)
+                # Endpoint state, outputs from handler; one bit per endpoint, 2 x number + direction (IN: 1).
+                # Set for each halted endpoint, and strobed to restart an endpoint's sequence numbers.
+                "endpoint_halted":           In(32),
+                "endpoint_sequence_reset":   In(32),
+
+                "active_config":             Out(8),
+                "config_changed":            In(1),
+                "new_config":                In(8),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return SuperSpeedRequestHandlerInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
 class SuperSpeedSetupDecoder(Elaboratable):

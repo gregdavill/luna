@@ -9,7 +9,8 @@ import operator
 import functools
 
 from amaranth import *
-from amaranth.lib.wiring import connect, flipped
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out, connect, flipped
 
 from .transaction import HandshakeGeneratorInterface, HandshakeReceiverInterface
 
@@ -17,7 +18,7 @@ from ..link.data   import DataHeaderPacket
 from ....utils.bus import OneHotMultiplexer
 from ...stream     import SuperSpeedStreamInterface
 
-class SuperSpeedEndpointInterface:
+class SuperSpeedEndpointInterface(wiring.PureInterface):
     """ Interface that connects a USB3 endpoint module to a USB device.
 
     Many non-control endpoints won't need to use the latter half of this structure;
@@ -63,53 +64,71 @@ class SuperSpeedEndpointInterface:
         Strobe; pulses high when the device's configuration should be changed.
     new_config: Signal(8)
         When `config_changed` is high, this field contains the configuration that should be applied.
+
+    Directions are given from the protocol layer's point of view.
     """
 
-    def __init__(self):
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`SuperSpeedEndpointInterface`, from the protocol layer's point of view. """
 
-        # Data packet reception.
-        self.rx                    = SuperSpeedStreamInterface()
-        self.rx_header             = DataHeaderPacket()
-        self.rx_complete           = Signal()
-        self.rx_invalid            = Signal()
-        self.rx_new_header         = Signal()
+        def __init__(self):
+            super().__init__({
+                # Data packet reception.
+                "rx":                        Out(SuperSpeedStreamInterface.Signature()),
+                "rx_header":                 Out(DataHeaderPacket.get_layout()),
+                "rx_complete":               Out(1),
+                "rx_invalid":                Out(1),
+                "rx_new_header":             Out(1),
 
-        # Data packet transmission.
-        self.tx                    = SuperSpeedStreamInterface()
-        self.tx_zlp                = Signal()
-        self.tx_length             = Signal(range(1024 + 1))
-        self.tx_endpoint_number    = Signal(4)
-        self.tx_sequence_number    = Signal(5)
-        self.tx_direction          = Signal(init=1)
-        self.tx_end_of_burst       = Signal()  # From the endpoint: EOB of the data packet header.
-        # Transmitter arbitration: an endpoint that drives `tx_request` (it would start a packet or
-        # ZLP now) starts one exactly when `tx_idle` is high too.
-        self.tx_request            = Signal()  # From the endpoint.
-        self.tx_idle               = Signal()  # To the endpoint: the transmitter is free for it.
+                # Data packet transmission.
+                "tx":                        In(SuperSpeedStreamInterface.Signature()),
+                "tx_zlp":                    In(1),
+                "tx_length":                 In(range(1024 + 1)),
+                "tx_endpoint_number":        In(4),
+                "tx_sequence_number":        In(5),
+                "tx_direction":              In(1, init=1),
+                "tx_end_of_burst":           In(1),
 
-        # Handshaking / transaction packet exchange.
-        self.handshakes_out        = HandshakeGeneratorInterface()
-        self.handshakes_in         = HandshakeReceiverInterface()
+                # Transmitter arbitration: an endpoint that drives `tx_request` (it would start a packet or
+                # ZLP now) starts one exactly when `tx_idle` is high too.
+                "tx_request":                In(1),
+                "tx_idle":                   Out(1),
 
-        # Endpoint state.
-        self.ep_reset              = Signal()
-        # Halted endpoints, and sequence number reset strobes; one bit per endpoint, 2 x number +
-        # direction (IN: 1).
-        self.ep_halted             = Signal(32)
-        self.ep_sequence_reset     = Signal(32)
+                # Handshaking / transaction packet exchange.
+                "handshakes_out":            Out(HandshakeGeneratorInterface.Signature()),
+                "handshakes_in":             Out(HandshakeReceiverInterface.Signature()),
 
-        # Typically only used for control endpoints.
-        # Halt and sequence reset state for every endpoint, as above.
-        self.endpoint_halted         = Signal(32)
-        self.endpoint_sequence_reset = Signal(32)
-        self.active_address        = Signal(7)
-        self.address_changed       = Signal()
-        self.new_address           = Signal(7)
+                # Endpoint state.
+                "ep_reset":                  Out(1),
 
-        self.active_config         = Signal(8)
-        self.config_changed        = Signal()
-        self.new_config            = Signal(8)
+                # Halted endpoints, and sequence number reset strobes; one bit per endpoint, 2 x number +
+                # direction (IN: 1).
+                "ep_halted":                 Out(32),
+                "ep_sequence_reset":         Out(32),
 
+                # Typically only used for control endpoints.
+                # Halt and sequence reset state for every endpoint, as above.
+                "endpoint_halted":           In(32),
+                "endpoint_sequence_reset":   In(32),
+
+                "active_address":            Out(7),
+                "address_changed":           In(1),
+                "new_address":               In(7),
+
+                "active_config":             Out(8),
+                "config_changed":            In(1),
+                "new_config":                In(8),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return SuperSpeedEndpointInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
 class SuperSpeedEndpointMultiplexer(Elaboratable):
