@@ -8,7 +8,7 @@
 
 from amaranth                          import Elaboratable, Module, Signal
 from amaranth.lib        import wiring
-from amaranth.lib.wiring import In, Out
+from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ...stream                         import StreamInterface
 from ...stream.future                  import stream_port, luna_stream
@@ -100,6 +100,11 @@ class USBSerialDevice(wiring.Component):
     stream_api: "luna" or "amaranth"
         Whether :attr:``rx`` and :attr:``tx`` are LUNA streams (the default) or ``amaranth.lib.stream``
         streams of :class:`~luna.gateware.stream.future.Packet` payloads (``first``, ``last`` and ``data``).
+    end: bool
+        With ``stream_api="amaranth"``: whether the payloads have an ``end`` flag. :attr:``rx`` then
+        delivers each zero-length packet from the host as an ``end`` beat, and an ``end`` beat on
+        :attr:``tx`` ends the transfer to the host (see :class:`USBStreamOutEndpoint` and
+        :class:`USBStreamInEndpoint`).
     """
 
     _STATUS_ENDPOINT_NUMBER = 3
@@ -108,7 +113,7 @@ class USBSerialDevice(wiring.Component):
     def __init__(self, *, bus, idVendor, idProduct,
             manufacturer_string="LUNA",
             product_string="USB-to-serial",
-            serial_number="", max_packet_size=64, stream_api="luna"):
+            serial_number="", max_packet_size=64, stream_api="luna", end=False):
 
         self._bus                 = bus
         self._idVendor            = idVendor
@@ -118,11 +123,12 @@ class USBSerialDevice(wiring.Component):
         self._serial_number       = serial_number
         self._max_packet_size     = max_packet_size
         self._stream_api          = stream_api
+        self._end                 = end
 
         super().__init__({
             "connect":  In(1),
-            "rx":       stream_port(Out, stream_api=stream_api),
-            "tx":       stream_port(In, stream_api=stream_api),
+            "rx":       stream_port(Out, stream_api=stream_api, end=end),
+            "tx":       stream_port(In, stream_api=stream_api, end=end),
         })
 
 
@@ -231,27 +237,37 @@ class USBSerialDevice(wiring.Component):
         )
         usb.add_endpoint(serial_status_ep)
 
+        # With `end`, our data endpoints' streams are Amaranth streams with `end`, like ours.
+        data_streams = {"stream_api": "amaranth", "end": True} if self._end else {}
+
         # Create an endpoint for serial rx...
         serial_rx_endpoint = USBStreamOutEndpoint(
             endpoint_number=self._DATA_ENDPOINT_NUMBER,
             max_packet_size=self._max_packet_size,
+            **data_streams
         )
         usb.add_endpoint(serial_rx_endpoint)
 
         # ... and one for serial tx.
         serial_tx_endpoint = USBStreamInEndpoint(
             endpoint_number=self._DATA_ENDPOINT_NUMBER,
-            max_packet_size=self._max_packet_size
+            max_packet_size=self._max_packet_size,
+            **data_streams
         )
         usb.add_endpoint(serial_tx_endpoint)
 
         # Connect up our I/O.
-        tx = luna_stream(m, self.tx, stream_api=self._stream_api, name="tx")
-        rx = luna_stream(m, self.rx, stream_api=self._stream_api, name="rx")
-        m.d.comb += [
-            serial_tx_endpoint.stream  .stream_eq(tx),
-            rx                         .stream_eq(serial_rx_endpoint.stream),
-            usb.connect                .eq(self.connect)
-        ]
+        if self._end:
+            connect(m, flipped(self.tx), serial_tx_endpoint.stream)
+            connect(m, serial_rx_endpoint.stream, flipped(self.rx))
+            m.d.comb += usb.connect.eq(self.connect)
+        else:
+            tx = luna_stream(m, self.tx, stream_api=self._stream_api, name="tx")
+            rx = luna_stream(m, self.rx, stream_api=self._stream_api, name="rx")
+            m.d.comb += [
+                serial_tx_endpoint.stream  .stream_eq(tx),
+                rx                         .stream_eq(serial_rx_endpoint.stream),
+                usb.connect                .eq(self.connect)
+            ]
 
         return m
