@@ -16,7 +16,7 @@ from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ..endpoint     import EndpointInterface
 from ...stream      import StreamInterface, USBOutStreamBoundaryDetector
-from ....stream.future import stream_port, luna_stream
+from ....stream.future import stream_port, luna_stream, StreamToRFC61
 from ..transfer     import USBInTransferManager
 from ....memory     import TransactionalizedFIFO
 from ....utils          import unflipped
@@ -184,15 +184,19 @@ class USBMultibyteStreamInEndpoint(wiring.Component):
     stream_api: "luna" or "amaranth"
         Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
         :class:`~luna.gateware.stream.future.Packet` payloads (``first``, ``last`` and ``data``).
+    end: bool
+        With ``stream_api="amaranth"``: whether the payload has an ``end`` flag, for ``end`` beats
+        (see :class:`USBStreamInEndpoint`).
     """
-    def __init__(self, *, byte_width, endpoint_number, max_packet_size, stream_api="luna"):
+    def __init__(self, *, byte_width, endpoint_number, max_packet_size, stream_api="luna", end=False):
         self._byte_width      = byte_width
         self._endpoint_number = endpoint_number
         self._max_packet_size = max_packet_size
         self._stream_api      = stream_api
+        self._end             = end
 
         super().__init__({
-            "stream":    stream_port(In, stream_api=stream_api, payload_width=byte_width * 8),
+            "stream":    stream_port(In, stream_api=stream_api, payload_width=byte_width * 8, end=end),
             "interface": In(EndpointInterface.Signature()),
         })
 
@@ -200,17 +204,28 @@ class USBMultibyteStreamInEndpoint(wiring.Component):
     def elaborate(self, platform):
         m = Module()
 
-        # Create our core, single-byte-wide endpoint, and attach it directly to our interface.
-        m.submodules.stream_ep = stream_ep = USBStreamInEndpoint(
-            endpoint_number=self._endpoint_number,
-            max_packet_size=self._max_packet_size
-        )
+        # Create our core, single-byte-wide endpoint, and attach it directly to our interface. With
+        # `end`, it takes `end` beats too, on an Amaranth stream, which we drive as a LUNA one.
+        if self._end:
+            m.submodules.stream_ep = stream_ep = USBStreamInEndpoint(
+                endpoint_number=self._endpoint_number,
+                max_packet_size=self._max_packet_size,
+                stream_api="amaranth", end=True
+            )
+            m.submodules.byte_adapter = byte_adapter = StreamToRFC61(end=True)
+            connect(m, byte_adapter.source, stream_ep.stream)
+        else:
+            m.submodules.stream_ep = stream_ep = USBStreamInEndpoint(
+                endpoint_number=self._endpoint_number,
+                max_packet_size=self._max_packet_size
+            )
         stream_ep.interface = self.interface
 
         # Create semantic aliases for byte-wise and word-wise streams;
         # so the code below reads more clearly.
-        byte_stream = stream_ep.stream
-        word_stream = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=self._byte_width * 8)
+        byte_stream = byte_adapter.sink if self._end else stream_ep.stream
+        word_stream = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=self._byte_width * 8,
+                                  end=self._end)
 
         # We'll put each word to be sent through an shift register
         # that shifts out words a byte at a time.
@@ -226,6 +241,27 @@ class USBMultibyteStreamInEndpoint(wiring.Component):
         # Always provide our inner transmitter with the least byte of our shift register.
         m.d.comb += byte_stream.payload.eq(data_shift[0:8])
 
+        def take_word(next_state=None):
+            """ Takes the word on our word stream: one to shift out, or, with `end`, an `end` beat. """
+            def load():
+                m.d.usb += [
+                    data_shift         .eq(word_stream.payload),
+                    first_latched      .eq(word_stream.first),
+                    last_latched       .eq(word_stream.last),
+
+                    bytes_to_send      .eq(self._byte_width - 1),
+                ]
+                if next_state is not None:
+                    m.next = next_state
+
+            if self._end:
+                with m.If(word_stream.end):
+                    m.next = "END"
+                with m.Else():
+                    load()
+            else:
+                load()
+
 
         with m.FSM(domain="usb"):
 
@@ -235,14 +271,7 @@ class USBMultibyteStreamInEndpoint(wiring.Component):
 
                 # Once we get a send request, fill in our shift register, and start shifting.
                 with m.If(word_stream.valid):
-                    m.d.usb += [
-                        data_shift         .eq(word_stream.payload),
-                        first_latched      .eq(word_stream.first),
-                        last_latched       .eq(word_stream.last),
-
-                        bytes_to_send      .eq(self._byte_width - 1),
-                    ]
-                    m.next = "TRANSMIT"
+                    take_word("TRANSMIT")
 
 
             # TRANSMIT: actively send each of the bytes of our word
@@ -274,17 +303,21 @@ class USBMultibyteStreamInEndpoint(wiring.Component):
 
                         # If we still have data to send, move to the next byte...
                         with m.If(word_stream.valid):
-                            m.d.usb += [
-                                data_shift     .eq(word_stream.payload),
-                                first_latched  .eq(word_stream.first),
-                                last_latched   .eq(word_stream.last),
-
-                                bytes_to_send  .eq(self._byte_width - 1),
-                            ]
+                            take_word()
 
                         # ... otherwise, move to our idle state.
                         with m.Else():
                             m.next = "IDLE"
+
+            if self._end:
+                # END: pass an `end` beat on to our byte-wide endpoint.
+                with m.State("END"):
+                    m.d.comb += [
+                        byte_stream.valid  .eq(1),
+                        byte_stream.end    .eq(1),
+                    ]
+                    with m.If(byte_stream.ready):
+                        m.next = "IDLE"
 
 
         return m

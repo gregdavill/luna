@@ -131,8 +131,8 @@ class USBStreamInEndpointEndTest(unittest.TestCase):
 
     def check(self, make_endpoint, byte_width=1):
         for name, beats in STREAMS.items():
-            if byte_width > 1:
-                beats = [b._replace(data=b.data * 0x0101) for b in beats]
+            if byte_width > 1:     # words of distinct bytes
+                beats = [b._replace(data=b.data | ((b.data + 0x80) << 8)) for b in beats]
             for poll_every, gaps in ((5, 0), (40, 0), (25, 7), (200, 3)):
                 with self.subTest(stream=name, poll_every=poll_every, gaps=gaps):
                     packets = run(make_endpoint(), beats, poll_every=poll_every, gaps=gaps,
@@ -143,9 +143,15 @@ class USBStreamInEndpointEndTest(unittest.TestCase):
         self.check(lambda: USBStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS,
                                                stream_api="amaranth", end=True))
 
+    def test_multibyte_stream_in_endpoint(self):
+        self.check(lambda: USBMultibyteStreamInEndpoint(byte_width=2, endpoint_number=EP, max_packet_size=MPS,
+                                                        stream_api="amaranth", end=True), byte_width=2)
+
     def test_end_needs_amaranth_streams(self):
         with self.assertRaises(ValueError):
             USBStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS, end=True)
+        with self.assertRaises(ValueError):
+            USBMultibyteStreamInEndpoint(byte_width=2, endpoint_number=EP, max_packet_size=MPS, end=True)
 
 
 if __name__ == "__main__":
