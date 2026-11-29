@@ -601,7 +601,7 @@ class PacketTransmitter(Elaboratable):
         #
         m.submodules.packet_tx = packet_tx = RawPacketTransmitter()
         m.d.comb += [
-            packet_tx.header     .eq(buffers[read_pointer]),
+            packet_tx.header     .eq(HeaderPacket(buffers[read_pointer])),
             packet_tx.data_sink  .stream_eq(self.data_sink),
             self.source          .stream_eq(packet_tx.source)
         ]

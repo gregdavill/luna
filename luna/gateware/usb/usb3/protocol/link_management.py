@@ -107,7 +107,7 @@ class LinkManagementPacketHandler(Elaboratable):
             response = response_type()
             m.d.comb += [
                 header_source.valid    .eq(1),
-                header_source.header   .eq(response),
+                header_source.header   .eq(response.as_value()),
 
                 response.type          .eq(HeaderPacketType.LINK_MANAGEMENT)
             ]
@@ -208,8 +208,7 @@ class LinkManagementPacketHandler(Elaboratable):
                 # If we receive a PORT_CONFIGURATION request, then our host is assigning
                 # us a configuration.
                 with m.Case(LinkManagementPacketSubtype.PORT_CONFIGURATION):
-                    configuration = PortConfigurationHeaderPacket()
-                    m.d.comb += configuration.eq(header_sink.header)
+                    configuration = PortConfigurationHeaderPacket(header_sink.header.as_value())
 
                     # For now, we only support Gen1 / 5Gbps, so we'll accept only links
                     # with that speed selected.

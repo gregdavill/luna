@@ -442,7 +442,7 @@ class HeaderPacketReceiver(Elaboratable):
             self.queue.valid    .eq(buffers_filled > 0),
 
             # Always provide the value of our oldest packet out to our consumer.
-            self.queue.header    .eq(buffers[read_pointer])
+            self.queue.header    .eq(HeaderPacket(buffers[read_pointer]))
         ]
 
 

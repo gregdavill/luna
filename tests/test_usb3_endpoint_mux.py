@@ -34,7 +34,7 @@ class HandshakeTop(Elaboratable):
         m.submodules.generator = self.generator = generator = TransactionPacketGenerator()
         m.d.comb += generator.interface.connect(mux.shared.handshakes_out)
         self.tp = NRDYHeaderPacket()
-        m.d.comb += self.tp.eq(generator.header_source.header)
+        m.d.comb += self.tp.eq(generator.header_source.header.as_value())
         return m
 
 
@@ -71,7 +71,7 @@ class TransmitTop(Elaboratable):
             transmitter.data_source.ready    .eq(1),
         ]
         self.header = DataHeaderPacket()
-        m.d.comb += self.header.eq(transmitter.header_source.header)
+        m.d.comb += self.header.eq(transmitter.header_source.header.as_value())
 
         for endpoint, number in ((iso, ISO_EP), (bulk, BULK_EP)):
             counter = Signal(32, init=BASE[number])

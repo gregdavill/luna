@@ -42,7 +42,7 @@ class _Bench(Elaboratable):
         m.submodules.tx, m.submodules.rx, m.submodules.ep = self.tx, self.rx, self.ep
         iface = self.ep.interface
         m.d.comb += [
-            self.tx.header      .eq(self.dph),
+            self.tx.header      .eq(self.dph.as_value()),
             self.tx.source.ready.eq(1),
             self.rx.sink.valid  .eq(self.tx.source.valid),
             self.rx.sink.data   .eq(self.tx.source.data ^ self.corrupt),

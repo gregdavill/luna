@@ -250,7 +250,7 @@ class TransactionPacketGenerator(Elaboratable):
             response = response_type()
             m.d.comb += [
                 header_source.valid       .eq(1),
-                header_source.header      .eq(response),
+                header_source.header      .eq(response.as_value()),
 
                 response.type             .eq(HeaderPacketType.TRANSACTION),
                 response.device_address   .eq(device_address),
@@ -388,8 +388,7 @@ class TransactionPacketReceiver(Elaboratable):
                 with m.Case(TransactionPacketSubtype.STATUS):
 
                     # Handle our packet as a status packet...
-                    status_packet = StatusHeaderPacket()
-                    m.d.comb += status_packet.eq(header_sink.header)
+                    status_packet = StatusHeaderPacket(header_sink.header.as_value())
 
                     m.d.comb += [
                         # ... fill the fields out in our interface...
@@ -407,8 +406,7 @@ class TransactionPacketReceiver(Elaboratable):
                 with m.Case(TransactionPacketSubtype.ACK):
 
                     # Handle our packet as a status packet...
-                    ack_packet = ACKHeaderPacket()
-                    m.d.comb += ack_packet.eq(header_sink.header)
+                    ack_packet = ACKHeaderPacket(header_sink.header.as_value())
 
                     m.d.comb += [
                         # ... fill the fields out in our interface...
@@ -457,7 +455,7 @@ class PingResponder(Elaboratable):
         response = NRDYHeaderPacket()     # (PING_RESPONSE: NRDY's fields [Table 8-24])
         m.d.comb += [
             source.valid               .eq(pending),
-            source.header              .eq(response),
+            source.header              .eq(response.as_value()),
             response.type              .eq(HeaderPacketType.TRANSACTION),
             response.device_address    .eq(self.address),
             response.subtype           .eq(TransactionPacketSubtype.PING_RESPONSE),

@@ -11,13 +11,57 @@ import functools
 from enum import IntEnum
 
 from amaranth           import *
-from ....utils.rec      import Record, Layout
+from amaranth.lib       import data, wiring
+from amaranth.lib.wiring import In, Out
 
 from ....stream.arbiter import StreamArbiter
 
 
-class HeaderPacket(Record):
-    """ Container that represents a Header Packet. """
+class HeaderPacketLayout(data.StructLayout):
+    """ Layout of a header packet type: its DW0-DW2 fields, followed by the link-layer fields of DW3.
+
+    Views of this layout are instances of the header packet class that defined it.
+    """
+
+    def __init__(self, header_type):
+        self._header_type = header_type
+        super().__init__({
+            name: width for name, width in [
+                *header_type.DW0_LAYOUT,
+                *header_type.DW1_LAYOUT,
+                *header_type.DW2_LAYOUT,
+                *header_type.LINK_LAYER_FIELDS,
+            ]
+        })
+
+
+    @property
+    def header_type(self):
+        return self._header_type
+
+
+    def __call__(self, target):
+        return self._header_type(target)
+
+
+    def __repr__(self):
+        return f"HeaderPacketLayout({self._header_type.__qualname__})"
+
+
+
+class HeaderPacket(data.View):
+    """ View of a Header Packet; subclasses describe each type of header packet.
+
+    Each subclass describes the fields of its data words (DW0-DW2) as lists of (name, width),
+    least significant bit first; the link-layer fields of DW3 are shared by every header packet.
+
+    Parameters
+    ----------
+    target: value-like, optional
+        The 128 bits viewed as a header packet. If omitted, a new signal is created.
+    name: str, optional
+        The name of the new signal, if one is created.
+    """
 
     # Create overrideable constants that allow us to specialize
     # the data words of our headers in subclasses.
@@ -35,29 +79,31 @@ class HeaderPacket(Record):
         ('crc5',             5),
     ]
 
-    def get_type(self):
-        """ Returns the selection of bits in DW0 that encode the packet type. """
-        return self.dw0[0:5]
-
-
     @classmethod
     def get_layout(cls):
-        """ Computes the layout for the HeaderPacket (sub)class. """
-        return [
-            *cls.DW0_LAYOUT,
-            *cls.DW1_LAYOUT,
-            *cls.DW2_LAYOUT,
-            *cls.LINK_LAYER_FIELDS
-        ]
+        """ Returns the layout of the HeaderPacket (sub)class. """
+        if "_layout" not in cls.__dict__:
+            cls._layout = HeaderPacketLayout(cls)
+        return cls._layout
 
 
-    def __init__(self):
-        super().__init__(self.get_layout(), name=self.__class__.__name__)
+    def __init__(self, target=None, *, name=None, src_loc_at=0):
+        layout = self.get_layout()
+        if target is None:
+            target = Signal(layout, name=name, src_loc_at=1 + src_loc_at).as_value()
+        super().__init__(layout, target)
+
+
+    def get_type(self):
+        """ Returns the selection of bits in DW0 that encode the packet type. """
+        return self.as_value()[0:5]
 
 
 
-class HeaderQueue(Record):
-    """ Record representing a header, and stream-link control signals.
+class HeaderQueue(wiring.PureInterface):
+    """ Interface carrying header packets, with stream-link control signals.
+
+    Directions are given from the producer's point of view.
 
     Attributes
     ----------
@@ -67,19 +113,47 @@ class HeaderQueue(Record):
         Contains a full set of header packet data.
     ready: Signal(), consumer to producer
         Strobed by the consumer to indicate that it has accepted the given header.
+
+    Parameters
+    ----------
+    header_type: HeaderPacket subclass
+        The type of header packet carried; :attr:``header`` is a view of that type.
     """
 
-    def __init__(self, *, header_type=HeaderPacket):
-        super().__init__([
-            ('valid', 1),
-            ('header', header_type.get_layout()),
-            ('ready', 1),
-        ], name="HeaderQueue")
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`HeaderQueue`, from the producer's point of view. """
+
+        def __init__(self, *, header_type=HeaderPacket):
+            self._header_type = header_type
+            super().__init__({
+                "valid":  Out(1),
+                "header": Out(header_type.get_layout()),
+                "ready":  In(1),
+            })
+
+        @property
+        def header_type(self):
+            return self._header_type
+
+        def __eq__(self, other):
+            return type(other) is type(self) and other.members == self.members
+
+        def create(self, *, path=None, src_loc_at=0):
+            return HeaderQueue(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+        def __repr__(self):
+            return f"HeaderQueue.Signature(header_type={self._header_type.__qualname__})"
+
+
+    def __init__(self, *, header_type=HeaderPacket, signature=None, path=None, src_loc_at=0):
+        if signature is None:
+            signature = self.Signature(header_type=header_type)
+        super().__init__(signature, path=path, src_loc_at=1 + src_loc_at)
 
 
     def get_type(self):
         """ Returns the selection of bits in the current header's that encode the packet type. """
-        return self.header.dw0[0:5]
+        return self.header.get_type()
 
 
     def header_eq(self, other):

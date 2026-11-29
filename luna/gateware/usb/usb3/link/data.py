@@ -204,7 +204,7 @@ class DataPacketReceiver(Elaboratable):
                 with m.Elif(stream_matches_symbols(sink, SDP, SDP, SDP, EPF)):
                     m.d.ss += [
                         # Update the header associated with the active packet.
-                        self.header           .eq(header),
+                        self.header           .eq(header.as_value()),
                         self.new_header       .eq(1),
 
                         # Read the data length from our header, in preparation to receive it.
@@ -440,7 +440,7 @@ class DataPacketTransmitter(Elaboratable):
             with m.State("SEND_HEADER"):
                 header = DataHeaderPacket()
                 m.d.comb += [
-                    header_source.header    .eq(header),
+                    header_source.header    .eq(header.as_value()),
                     header_source.valid     .eq(1),
 
                     # We're sending a data packet from up to the host.
@@ -474,7 +474,7 @@ class DataPacketTransmitter(Elaboratable):
             with m.State("SEND_ZLP"):
                 header = DataHeaderPacket()
                 m.d.comb += [
-                    header_source.header    .eq(header),
+                    header_source.header    .eq(header.as_value()),
                     header_source.valid     .eq(1),
 
                     # We're sending a data packet from up to the host.
