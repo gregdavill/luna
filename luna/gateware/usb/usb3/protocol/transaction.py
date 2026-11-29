@@ -234,7 +234,7 @@ class StatusHeaderPacket(TransactionHeaderPacket):
 
 
 
-class TransactionPacketGenerator(Elaboratable):
+class TransactionPacketGenerator(wiring.Component):
     """ Module responsible for generating Token Packets, for flow control.
 
     Attributes
@@ -248,16 +248,10 @@ class TransactionPacketGenerator(Elaboratable):
         The address associated with the device; used to fill in header packet fields.
     """
 
-    def __init__(self):
+    header_source: Out(HeaderQueue.Signature())
+    interface:     Out(HandshakeGeneratorInterface.Signature())
 
-        #
-        # I/O port
-        #
-        self.header_source   = HeaderQueue()
-        self.interface       = HandshakeGeneratorInterface()
-
-        self.address         = Signal(7)
-
+    address:       In(7)
 
 
     def elaborate(self, platform):
@@ -386,7 +380,7 @@ class TransactionPacketGenerator(Elaboratable):
 
 
 
-class TransactionPacketReceiver(Elaboratable):
+class TransactionPacketReceiver(wiring.Component):
     """ Module responsible for receiving Transaction Packets from the host.
 
     Attributes
@@ -397,15 +391,10 @@ class TransactionPacketReceiver(Elaboratable):
         Interface that detects transaction packets and reports them to the endpoint.
     """
 
-    def __init__(self):
+    header_sink: In(HeaderQueue.Signature())
+    interface:   Out(HandshakeReceiverInterface.Signature())
 
-        #
-        # I/O port
-        #
-        self.header_sink     = HeaderQueue()
-        self.interface       = HandshakeReceiverInterface()
-
-        self.address         = Signal(7)
+    address:     In(7)
 
 
     def elaborate(self, platform):
@@ -476,7 +465,7 @@ class TransactionPacketReceiver(Elaboratable):
         return m
 
 
-class PingResponder(Elaboratable):
+class PingResponder(wiring.Component):
     """ Answers PING TPs with PING_RESPONSE TPs [USB3.2r1: 8.5.7, 8.5.8]: one for each PING, its
     endpoint number and direction copied from the PING (not validated).
 
@@ -490,10 +479,9 @@ class PingResponder(Elaboratable):
         The device's address.
     """
 
-    def __init__(self):
-        self.header_sink   = HeaderQueue()
-        self.header_source = HeaderQueue()
-        self.address       = Signal(7)
+    header_sink:   In(HeaderQueue.Signature())
+    header_source: Out(HeaderQueue.Signature())
+    address:       In(7)
 
     def elaborate(self, platform):
         m = Module()
