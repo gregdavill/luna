@@ -21,6 +21,8 @@ class GetDescriptorHandler(Elaboratable):
     ----------
     value: Signal(16), input
         The value field associated with the Get Descriptor request. Contains the descriptor type and index.
+        Decoded into a register: it must be set at least a cycle before ``start`` (it's the SETUP
+        packet's, set long before the data stage).
     length: Signal(16), input
         The length field associated with the Get Descriptor request.
         Determines the maximum amount allowed in a response.
@@ -94,32 +96,40 @@ class GetDescriptorHandler(Elaboratable):
 
 
         #
-        # Connect up each of our generators.
+        # Connect up each of our generators. The one `value` names is decoded into a register (one
+        # bit per generator; none set if no descriptor matches): `value` is set by the SETUP packet,
+        # long before `start` (the data stage), and decoding it combinationally put it on the paths
+        # through the generators' ROM addressing and into the stall handshake (125MHz timing).
         #
+        # (Reset-less: the SETUP that resets this handler, as the standard request handler does,
+        # also sets `value`, and the selection follows it in the next cycle.)
+        generators = list(descriptor_generators.values())
+        select     = Signal(len(generators), reset_less=True)
+        m.d.sync  += select.eq(Cat(self.value == (type_number << 8 | index)
+            for type_number, index in descriptor_generators))
+
         selected        = self._stream_type()
         selected_length = Signal(16)
 
-        with m.Switch(self.value):
+        def pick(values):
+            """ The selected generator's value (an AND-OR mux: `select` is one-hot or zero). """
+            result = 0
+            for bit, value in zip(select, values):
+                result = result | Mux(bit, value, 0)
+            return result
 
-            # Generate a conditional interconnect for each of our items.
-            for (type_number, index), generator in descriptor_generators.items():
+        for bit, generator in zip(select, generators):
+            m.d.comb += [
+                generator.start        .eq(self.start & bit),
+                generator.max_length   .eq(self.length),
+                generator.stream.ready .eq(selected.ready & bit),
+            ]
+        for field in ('valid', 'first', 'last', 'payload'):
+            m.d.comb += selected[field].eq(pick(generator.stream[field] for generator in generators))
+        m.d.comb += selected_length.eq(pick(generator.output_length for generator in generators))
 
-                # If the value matches the given type number...
-                with m.Case(type_number << 8 | index):
-
-                    # ... select the relevant generator.
-                    m.d.comb += [
-                        generator.start       .eq(self.start),
-                        generator.max_length  .eq(self.length),
-
-                        selected              .stream_eq(generator.stream, omit={'ready'}),
-                        generator.stream.ready.eq(selected.ready),
-                        selected_length       .eq(generator.output_length),
-                    ]
-
-            # If none of our descriptors match, stall any request that comes in.
-            with m.Default():
-                m.d.comb += self.stall.eq(self.start)
+        # If none of our descriptors match, stall any request that comes in.
+        m.d.comb += self.stall.eq(self.start & ~select.any())
 
         #
         # Buffer the output stream (two entries, skid style) to improve timings: the generators'

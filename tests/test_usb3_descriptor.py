@@ -30,8 +30,10 @@ class GetDescriptorHandlerTest(unittest.TestCase):
 
         async def testbench(ctx):
             for value, length in requests:
+                # (`value` is the SETUP packet's, set well before the data stage's `start`.)
                 ctx.set(dut.value, value)
                 ctx.set(dut.length, length)
+                await ctx.tick("ss")
                 ctx.set(dut.start, 1)
                 await ctx.tick("ss")
                 ctx.set(dut.start, 0)
