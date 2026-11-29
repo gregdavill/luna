@@ -8,13 +8,13 @@
 
 from amaranth         import *
 from amaranth.lib.cdc import FFSynchronizer, PulseSynchronizer
-from amaranth.hdl import ValueCastable
-from ..utils.rec import Record, DIR_FANIN, DIR_FANOUT
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from ..utils        import falling_edge_detected, rising_edge_detected
 from .spi           import SPIRegisterInterface
 
-class ECP5DebugSPIBridge(Elaboratable, ValueCastable):
+class ECP5DebugSPIBridge(wiring.Component):
     """ Hardware that creates a virtual 'debug SPI' port, exposed over JTAG.
 
     WARNING: all signals are asynchronous to any internal clock domain -- they're
@@ -39,25 +39,18 @@ class ECP5DebugSPIBridge(Elaboratable, ValueCastable):
     """
 
     fields = ['sck', 'sdi', 'sdo', 'cs']
-    layout = [
-        ('sck', 1, DIR_FANIN),
-        ('sdi', 1, DIR_FANIN),
-        ('sdo', 1, DIR_FANOUT),
-        ('cs',  1, DIR_FANIN),
-    ]
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.sck     = Signal()
-        self.sdi     = Signal()
-        self.sdo     = Signal()
-        self.cs      = Signal()
+        super().__init__({
+            "sck":      Out(1),
+            "sdi":      Out(1),
+            "sdo":      In(1),
+            "cs":       Out(1),
 
-        self.sdo_alt = Signal()
-        self.cs_alt  = Signal()
+            "sdo_alt":  In(1),
+            "cs_alt":   Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -110,15 +103,8 @@ class ECP5DebugSPIBridge(Elaboratable, ValueCastable):
 
 
     #
-    # Helpers that let us treat this object like a record, so it can be used
-    # interchangeably with requested I/O objects.
+    # Helpers that let us treat this object like a requested SPI bus.
     #
-
-    def as_value(self):
-        # Memoized (formerly via ValueCastable.lowermethod, removed from Amaranth).
-        if "_as_value" not in self.__dict__:
-            self._as_value = Record(self.layout).as_value()
-        return self._as_value
 
     def __getitem__(self, key):
         return {
@@ -127,9 +113,6 @@ class ECP5DebugSPIBridge(Elaboratable, ValueCastable):
             'sdi': self.sdi,
             'cs':  self.cs
         }[key]
-
-    def shape(self):
-        return self.as_value().shape()
 
     def _synchronize_(self, m, output, o_domain="sync", stages=2):
         """ Creates a synchronized copy of this interface's I/O. """
@@ -146,7 +129,7 @@ class ECP5DebugSPIBridge(Elaboratable, ValueCastable):
 
 
 
-class JTAGCommandInterface(Elaboratable):
+class JTAGCommandInterface(wiring.Component):
     """ Interface that allow us to receive simple register-style commands over ECP5 JTAGG.
 
     This module works in an emulation of JTAG, except both instruction and data are shifted
@@ -175,22 +158,21 @@ class JTAGCommandInterface(Elaboratable):
         self.word_size      = word_size
         self._output_domain = output_domain
 
-        #
-        # I/O port.
-        #
 
         # Command I/O.
-        self.command        = Signal(self.command_size)
-        self.command_ready  = Signal()
+        super().__init__({
+            "command":        Out(self.command_size),
+            "command_ready":  Out(1),
 
-        # Data I/O
-        self.word_received  = Signal(self.word_size)
-        self.word_to_send   = Signal.like(self.word_received)
-        self.word_complete  = Signal()
+            # Data I/O
+            "word_received":  Out(self.word_size),
+            "word_to_send":   In(self.word_size),
+            "word_complete":  Out(1),
 
-        # Status
-        self.idle    = Signal()
-        self.stalled = Signal()
+            # Status
+            "idle":           Out(1),
+            "stalled":        Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -322,11 +304,11 @@ class JTAGRegisterInterface(SPIRegisterInterface):
         self.register_size = register_size
         self.default_read_value  = default_read_value
 
-        #
-        # I/O port
-        #
-        self.idle    = Signal()
-        self.stalled = Signal()
+        # (Our ports are our own: we don't use the SPI register interface's SPI bus.)
+        wiring.Component.__init__(self, {
+            "idle":    Out(1),
+            "stalled": Out(1),
+        })
 
         #
         # Internal details.

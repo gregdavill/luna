@@ -31,7 +31,7 @@ class ClearEndpointHaltInterface(Struct):
 
 
 class RequestHandlerInterface(wiring.PureInterface):
-    """ Record representing a connection between a control endpoint and a request handler.
+    """ Interface representing a connection between a control endpoint and a request handler.
 
     Components (I = input to request handler; O = output to control interface):
         *: setup                  -- Carries the most recent setup request to the handler.

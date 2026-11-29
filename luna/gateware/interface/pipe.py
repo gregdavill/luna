@@ -9,11 +9,13 @@
 from amaranth import *
 from amaranth.lib.cdc  import FFSynchronizer, ResetSynchronizer
 from amaranth.lib.enum import IntEnum
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from ..memory          import FastAsyncFIFO
 
 
-class PIPEInterface(Elaboratable):
+class PIPEInterface(wiring.Component):
     """ Interface present on hardware that implements the PHY Interface for PCI Express and USB 3.0 (PIPE).
 
     This interface is compliant with the PHY Interface For the PCI Express and USB 3.0
@@ -136,48 +138,43 @@ class PIPEInterface(Elaboratable):
             raise ValueError(f"PIPE does not support a data bus width of {width}")
         self.width          = width
 
-        #
-        # Clock and reset signals.
-        #
-        self.reset          = Signal()
-        self.clk            = Signal()
-        self.pclk           = Signal()
+        super().__init__({
+            # Clock and reset signals.
+            "reset":           In(1),
+            "clk":             In(1),
+            "pclk":            Out(1),
 
-        #
-        # Transmit and receive data buses.
-        #
-        self.tx_data        = Signal(self.width * 8)
-        self.tx_datak       = Signal(self.width * 1)
-        self.rx_data        = Signal(self.width * 8)
-        self.rx_datak       = Signal(self.width * 1)
+            # Transmit and receive data buses.
+            "tx_data":         In(self.width * 8),
+            "tx_datak":        In(self.width * 1),
+            "rx_data":         Out(self.width * 8),
+            "rx_datak":        Out(self.width * 1),
 
-        #
-        # Control signals.
-        #
-        self.phy_mode       = Signal(2)
-        self.elas_buf_mode  = Signal(1)
-        self.rate           = Signal(1)
-        self.power_down     = Signal(2)
-        self.tx_deemph      = Signal(TXDeemphMode)
-        self.tx_margin      = Signal(3)
-        self.tx_swing       = Signal(1)
-        self.tx_detrx_lpbk  = Signal()
-        self.tx_elec_idle   = Signal()
-        self.tx_compliance  = Signal()
-        self.tx_ones_zeros  = Signal()
-        self.rx_polarity    = Signal()
-        self.rx_eq_training = Signal()
-        self.rx_termination = Signal()
+            # Control signals.
+            "phy_mode":        In(2),
+            "elas_buf_mode":   In(1),
+            "rate":            In(1),
+            "power_down":      In(2),
+            "tx_deemph":       In(TXDeemphMode),
+            "tx_margin":       In(3),
+            "tx_swing":        In(1),
+            "tx_detrx_lpbk":   In(1),
+            "tx_elec_idle":    In(1),
+            "tx_compliance":   In(1),
+            "tx_ones_zeros":   In(1),
+            "rx_polarity":     In(1),
+            "rx_eq_training":  In(1),
+            "rx_termination":  In(1),
 
-        #
-        # Status signals.
-        #
+            # Status signals.
+            "phy_status":      Out(1),
+            "rx_valid":        Out(1),
+            "rx_status":       Out(3),
+            "rx_elec_idle":    Out(1),
+            "power_present":   Out(1),
+        })
+
         self.data_bus_width = Const(self._DATA_BUS_WIDTHS[self.width], 2)
-        self.phy_status     = Signal()
-        self.rx_valid       = Signal()
-        self.rx_status      = Signal(3)
-        self.rx_elec_idle   = Signal()
-        self.power_present  = Signal()
 
 
 
@@ -478,8 +475,9 @@ class GearedPIPEInterface(Elaboratable):
 
         self.rx_polarity = Signal()
 
-        # Copy each of the elements from our core PIPE PHY, so we act mostly as a passthrough.
-        for name, *_ in self._io.layout:
+        # Copy each of the elements from our core PIPE PHY (a requested resource), so we act mostly
+        # as a passthrough.
+        for name in [name for name in vars(self._io) if not name.startswith("_")]:
 
             # If we're handling the relevant signal manually, skip it.
             if hasattr(self, name):

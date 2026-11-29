@@ -9,21 +9,38 @@
 # I2C reference: https://www.nxp.com/docs/en/user-guide/UM10204.pdf
 
 from amaranth import Elaboratable, Module, Signal, Cat, C
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.cdc import FFSynchronizer
-from ..utils.rec import Record, DIR_FANIN, DIR_FANOUT
 
 
 __all__ = ["I2CBus", "I2CInitiator", "I2CRegisterInterface"]
 
-class I2CBus(Record):
-    """ Record representing an I2C bus. """
-    def __init__(self):
-        super().__init__([
-            ('scl', [('i', 1, DIR_FANIN), ('o', 1, DIR_FANOUT), ('oe', 1, DIR_FANOUT)]),
-            ('sda', [('i', 1, DIR_FANIN), ('o', 1, DIR_FANOUT), ('oe', 1, DIR_FANOUT)]),
-        ])
+class I2CBus(wiring.PureInterface):
+    """ Interface representing an I2C bus: its ``scl`` and ``sda`` pins, each with ``i``, ``o`` and
+    ``oe`` signals like a requested pin. Directions are given from the design's point of view. """
 
-class I2CRegisterInterface(Elaboratable):
+    class Signature(wiring.Signature):
+        """ Signature of an :class:`I2CBus`, from the design's point of view. """
+
+        def __init__(self):
+            pin = wiring.Signature({"i": In(1), "o": Out(1), "oe": Out(1)})
+            super().__init__({
+                "scl": Out(pin),
+                "sda": Out(pin),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return I2CBus(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
+
+class I2CRegisterInterface(wiring.Component):
     """ Gateware interface that handles I2C register reads and writes.
 
     I/O ports:
@@ -49,16 +66,18 @@ class I2CRegisterInterface(Elaboratable):
 
         # I/O ports
 
-        self.busy          = Signal()
-        self.address       = Signal(8)
-        self.size          = Signal(range(data_bytes+1))
-        self.done          = Signal()
+        super().__init__({
+            "busy":           Out(1),
+            "address":        In(8),
+            "size":           In(range(data_bytes+1)),
+            "done":           Out(1),
 
-        self.read_request  = Signal()
-        self.read_data     = Signal(8 * data_bytes)
+            "read_request":   In(1),
+            "read_data":      Out(8 * data_bytes),
 
-        self.write_request = Signal()
-        self.write_data    = Signal(8 * data_bytes)
+            "write_request":  In(1),
+            "write_data":     In(8 * data_bytes),
+        })
 
     def elaborate(self, platform):
         m = Module()
@@ -222,23 +241,25 @@ class I2CRegisterInterface(Elaboratable):
         return m
 
 
-class I2CBusDriver(Elaboratable):
+class I2CBusDriver(wiring.Component):
     """
     Decodes bus conditions (start, stop, sample and setup) and provides synchronization.
     """
     def __init__(self, pads):
-        self.scl_t  = pads.scl_t if hasattr(pads, "scl_t") else pads.scl
-        self.sda_t  = pads.sda_t if hasattr(pads, "sda_t") else pads.sda
+        super().__init__({
+            "scl_t":   Out((pads.scl_t if hasattr(pads, "scl_t") else pads.scl).signature),
+            "sda_t":   Out((pads.sda_t if hasattr(pads, "sda_t") else pads.sda).signature),
 
-        self.scl_i  = Signal()
-        self.scl_o  = Signal(init=1)
-        self.sda_i  = Signal()
-        self.sda_o  = Signal(init=1)
+            "scl_i":   Out(1),
+            "scl_o":   In(1, init=1),
+            "sda_i":   Out(1),
+            "sda_o":   In(1, init=1),
 
-        self.sample = Signal(name="bus_sample")
-        self.setup  = Signal(name="bus_setup")
-        self.start  = Signal(name="bus_start")
-        self.stop   = Signal(name="bus_stop")
+            "sample":  Out(1),
+            "setup":   Out(1),
+            "start":   Out(1),
+            "stop":    Out(1),
+        })
 
     def elaborate(self, platform):
         m = Module()
@@ -281,7 +302,7 @@ class I2CBusDriver(Elaboratable):
         return m
 
 
-class I2CInitiator(Elaboratable):
+class I2CInitiator(wiring.Component):
     """
     Simple I2C transaction initiator.
 
@@ -327,15 +348,17 @@ class I2CInitiator(Elaboratable):
         self.period_cyc  = int(period_cyc)
         self.clk_stretch = clk_stretch
 
-        self.busy   = Signal(init=1)
-        self.start  = Signal()
-        self.stop   = Signal()
-        self.read   = Signal()
-        self.data_i = Signal(8)
-        self.ack_o  = Signal()
-        self.write  = Signal()
-        self.data_o = Signal(8)
-        self.ack_i  = Signal()
+        super().__init__({
+            "busy":    Out(1, init=1),
+            "start":   In(1),
+            "stop":    In(1),
+            "read":    In(1),
+            "data_i":  In(8),
+            "ack_o":   Out(1),
+            "write":   In(1),
+            "data_o":  Out(8),
+            "ack_i":   In(1),
+        })
 
     def elaborate(self, platform):
         m = Module()

@@ -8,19 +8,39 @@
 
 import logging
 
-from ..utils.rec import Signal, Record
+from amaranth           import Signal
+from amaranth.lib       import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.build.res import ResourceError, Subsignal, Resource, Pins
 
 
-class NullPin(Record):
-    """ Stand-in for a I/O record. """
+class NullPin(wiring.PureInterface):
+    """ Stand-in for a requested bidirectional I/O pin (or pins) that isn't connected to anything.
 
-    def __init__(self, size=1):
-        super().__init__([
-            ('i', size),
-            ('o', size),
-            ('oe', 1),
-        ])
+    Like a requested pin, it has ``i``, ``o`` and ``oe`` signals, with directions from the design's
+    point of view; ``i`` is never driven.
+    """
+
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`NullPin` of ``size`` bits, from the design's point of view. """
+
+        def __init__(self, size=1):
+            self._size = size
+            super().__init__({
+                "i":  In(size),
+                "o":  Out(size),
+                "oe": Out(1),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self) and other._size == self._size
+
+        def create(self, *, path=None, src_loc_at=0):
+            return NullPin(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, size=1, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(size), path=path, src_loc_at=1 + src_loc_at)
 
 
 class LUNAPlatform:

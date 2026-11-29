@@ -11,25 +11,37 @@ from amaranth       import Signal, Module, Cat, Elaboratable, ClockSignal, \
                            ResetSignal, Const
 from amaranth.lib        import wiring
 from amaranth.lib.wiring import In, Out
-from ..utils.rec import Record, DIR_FANIN, DIR_FANOUT
 
 from ..utils.io     import delay
 
 
-class ULPIInterface(Record):
-    """ Record that represents a standard ULPI interface. """
+class ULPIInterface(wiring.PureInterface):
+    """ Interface that represents a standard ULPI interface, shaped like a requested ULPI resource:
+    ``data`` (with ``i``, ``o`` and ``oe``), and ``clk``, ``nxt``, ``stp``, ``dir`` and ``rst`` pins.
+    Directions are given from the design's (the link's) point of view; ``clk`` is an output. """
 
-    LAYOUT = [
-        ('data', [('i', 8, DIR_FANIN), ('o', 8, DIR_FANOUT), ('oe', 1, DIR_FANOUT)]),
-        ('clk', 1, DIR_FANOUT),
-        ('nxt', 1, DIR_FANIN),
-        ('stp', 1, DIR_FANOUT),
-        ('dir', [('i', 1, DIR_FANIN)]),
-        ('rst', 1, DIR_FANOUT)
-    ]
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`ULPIInterface`, from the design's point of view. """
 
-    def __init__(self):
-        super().__init__(self.LAYOUT)
+        def __init__(self):
+            super().__init__({
+                "data": Out(wiring.Signature({"i": In(8), "o": Out(8), "oe": Out(1)})),
+                "clk":  Out(wiring.Signature({"o": Out(1)})),
+                "nxt":  Out(wiring.Signature({"i": In(1)})),
+                "stp":  Out(wiring.Signature({"o": Out(1)})),
+                "dir":  Out(wiring.Signature({"i": In(1)})),
+                "rst":  Out(wiring.Signature({"o": Out(1)})),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return ULPIInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
 
@@ -273,7 +285,7 @@ class ULPIRegisterWindow(wiring.Component):
         return m
 
 
-class ULPIRxEventDecoder(Elaboratable):
+class ULPIRxEventDecoder(wiring.Component):
     """ Simple piece of gateware that tracks receive events.
 
     I/O port:
@@ -305,23 +317,25 @@ class ULPIRxEventDecoder(Elaboratable):
         # I/O port.
         #
         self.ulpi = ulpi_bus
-        self.register_operation_in_progress = Signal()
+        super().__init__({
+            "register_operation_in_progress":  In(1),
 
-        # Optional: signal that allows access to the last RxCmd byte.
-        self.last_rx_command = Signal(8)
+            # Optional: signal that allows access to the last RxCmd byte.
+            "last_rx_command":                 Out(8),
 
-        self.line_state      = Signal(2)
-        self.rx_active       = Signal()
-        self.rx_error        = Signal()
-        self.host_disconnect = Signal()
-        self.id_digital      = Signal()
-        self.vbus_valid      = Signal()
-        self.session_valid   = Signal()
-        self.session_end     = Signal()
+            "line_state":                      Out(2),
+            "rx_active":                       Out(1),
+            "rx_error":                        Out(1),
+            "host_disconnect":                 Out(1),
+            "id_digital":                      Out(1),
+            "vbus_valid":                      Out(1),
+            "session_valid":                   Out(1),
+            "session_end":                     Out(1),
 
-        # RxActive strobes.
-        self.rx_start        = Signal()
-        self.rx_stop         = Signal()
+            # RxActive strobes.
+            "rx_start":                        Out(1),
+            "rx_stop":                         Out(1),
+        })
 
 
     def elaborate(self, platform):
@@ -716,7 +730,7 @@ class ULPITransmitTranslator(wiring.Component):
         return m
 
 
-class UTMITranslator(Elaboratable):
+class UTMITranslator(wiring.Component):
     """ Gateware that translates a ULPI interface into a simpler UTMI one.
 
     I/O port:
@@ -806,29 +820,29 @@ class UTMITranslator(Elaboratable):
         # I/O port
         #
         self.ulpi            = ulpi
-        self.busy            = Signal()
+        super().__init__({
+            "busy":             Out(1),
 
-        # Data signals.
-        self.rx_data         = Signal(8)
-        self.rx_valid        = Signal()
+            # Data signals.
+            "rx_data":          Out(8),
+            "rx_valid":         Out(1),
 
-        self.tx_data         = Signal(8)
-        self.tx_valid        = Signal()
-        self.tx_ready        = Signal()
+            "tx_data":          In(8),
+            "tx_valid":         In(1),
+            "tx_ready":         Out(1),
 
-        # Status signals.
-        self.rx_active       = Signal()
+            # Status signals.
+            "rx_active":        Out(1),
 
-        # RxEvent-based flags.
-        for signal_name, size in self.RXEVENT_STATUS_SIGNALS:
-            self.__dict__[signal_name] = Signal(size, name=signal_name)
+            # Diagnostic I/O.
+            "last_rx_command":  Out(8),
 
-        # Control signals.
-        for signal_name, size in self.CONTROL_SIGNALS:
-            self.__dict__[signal_name] = Signal(size, name=signal_name)
+            # RxEvent-based flags.
+            **{signal_name: Out(size) for signal_name, size in self.RXEVENT_STATUS_SIGNALS},
 
-        # Diagnostic I/O.
-        self.last_rx_command = Signal(8)
+            # Control signals.
+            **{signal_name: In(size) for signal_name, size in self.CONTROL_SIGNALS},
+        })
 
         #
         # Internal

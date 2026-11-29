@@ -13,7 +13,6 @@ import importlib.util
 
 from typing import Optional
 
-from ..utils.rec import Record
 
 from .core import NullPin, LUNAPlatform
 from .toolchain import configure_toolchain
@@ -106,14 +105,3 @@ def get_apollo_platform() -> (Optional[str], Optional[str]):
 
     # If none of the above modules produced a match, no platform is known.
     return None, None
-
-
-class NullPin(Record):
-    """ Stand-in for a I/O record. """
-
-    def __init__(self, size=1):
-        super().__init__([
-            ('i', size),
-            ('o', size),
-            ('oe', 1),
-        ])

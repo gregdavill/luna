@@ -7,32 +7,41 @@
 """ Interfaces to LUNA's PSRAM chips."""
 
 from amaranth import Const, Signal, Module, Cat, Elaboratable, ClockSignal, ResetSignal, Instance
-from ..utils.rec import Record, DIR_FANIN, DIR_FANOUT
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.cdc import FFSynchronizer
 
 
-class HyperBusPHY(Record):
-    """ Record representing a 16-bit HyperBus interface for use with a 2:1 PHY module. """
+class HyperBusPHY(wiring.PureInterface):
+    """ Interface representing a 16-bit HyperBus interface for use with a 2:1 PHY module.
 
-    def __init__(self):
-        super().__init__([
-            ('clk_en', 1, DIR_FANOUT),
-            ('dq', [
-                ('i', 16, DIR_FANIN),
-                ('o', 16, DIR_FANOUT),
-                ('e', 1,  DIR_FANOUT),
-            ]),
-            ('rwds', [
-                ('i', 2,  DIR_FANIN),
-                ('o', 2,  DIR_FANOUT),
-                ('e', 1,  DIR_FANOUT),
-            ]),
-            ('cs',     1, DIR_FANOUT),
-            ('reset',  1, DIR_FANOUT)
-        ])
+    Directions are given from the controller's point of view.
+    """
+
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`HyperBusPHY`, from the controller's point of view. """
+
+        def __init__(self):
+            super().__init__({
+                "clk_en":    Out(1),
+                "dq":        Out(wiring.Signature({"i": In(16), "o": Out(16), "e": Out(1)})),
+                "rwds":      Out(wiring.Signature({"i": In(2), "o": Out(2), "e": Out(1)})),
+                "cs":        Out(1),
+                "reset":     Out(1),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return HyperBusPHY(signature=self, path=path, src_loc_at=1 + src_loc_at)
 
 
-class HyperRAMInterface(Elaboratable):
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
+
+
+class HyperRAMInterface(wiring.Component):
     """ Gateware interface to HyperRAM series self-refreshing DRAM chips.
 
     I/O port:
@@ -69,21 +78,23 @@ class HyperRAMInterface(Elaboratable):
         self.phy              = phy
 
         # Control signals.
-        self.address          = Signal(32)
-        self.register_space   = Signal()
-        self.perform_write    = Signal()
-        self.single_page      = Signal()
-        self.start_transfer   = Signal()
-        self.final_word       = Signal()
+        super().__init__({
+            "address":         In(32),
+            "register_space":  In(1),
+            "perform_write":   In(1),
+            "single_page":     In(1),
+            "start_transfer":  In(1),
+            "final_word":      In(1),
 
-        # Status signals.
-        self.idle             = Signal()
-        self.read_ready       = Signal()
-        self.write_ready      = Signal()
+            # Status signals.
+            "idle":            Out(1),
+            "read_ready":      Out(1),
+            "write_ready":     Out(1),
 
-        # Data signals.
-        self.read_data        = Signal(16)
-        self.write_data       = Signal(16)
+            # Data signals.
+            "read_data":       Out(16),
+            "write_data":      In(16),
+        })
 
 
     def elaborate(self, platform):
@@ -403,32 +414,40 @@ class HyperRAMPHY(Elaboratable):
         return m
 
 
-class HyperBusDQSPHY(Record):
-    """ Record representing a 32-bit HyperBus interface on a DQS group for use with a 4:1 PHY module. """
+class HyperBusDQSPHY(wiring.PureInterface):
+    """ Interface representing a 32-bit HyperBus interface on a DQS group for use with a 4:1 PHY module.
 
-    def __init__(self):
-        super().__init__([
-            ('clk_en', 2, DIR_FANOUT),
-            ('dq', [
-                ('i', 32, DIR_FANIN),
-                ('o', 32, DIR_FANOUT),
-                ('e', 1,  DIR_FANOUT),
-            ]),
-            ('rwds', [
-                ('i', 4,  DIR_FANIN),
-                ('o', 4,  DIR_FANOUT),
-                ('e', 1,  DIR_FANOUT),
-            ]),
-            ('cs',        1, DIR_FANOUT),
-            ('reset',     1, DIR_FANOUT),
-            ('read',      2, DIR_FANIN),
-            ('datavalid', 1, DIR_FANOUT),
-            ('burstdet',  1, DIR_FANOUT)
-        ])
+    Directions are given from the controller's point of view.
+    """
+
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`HyperBusDQSPHY`, from the controller's point of view. """
+
+        def __init__(self):
+            super().__init__({
+                "clk_en":    Out(2),
+                "dq":        Out(wiring.Signature({"i": In(32), "o": Out(32), "e": Out(1)})),
+                "rwds":      Out(wiring.Signature({"i": In(4), "o": Out(4), "e": Out(1)})),
+                "cs":        Out(1),
+                "reset":     Out(1),
+                "read":      In(2),
+                "datavalid": Out(1),
+                "burstdet":  Out(1),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return HyperBusDQSPHY(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
 
-class HyperRAMDQSInterface(Elaboratable):
+class HyperRAMDQSInterface(wiring.Component):
     """ Gateware interface to HyperRAM series self-refreshing DRAM chips, using ECP5 DQS logic.
 
     I/O port:
@@ -465,21 +484,23 @@ class HyperRAMDQSInterface(Elaboratable):
         self.phy              = phy
 
         # Control signals.
-        self.address          = Signal(32)
-        self.register_space   = Signal()
-        self.perform_write    = Signal()
-        self.single_page      = Signal()
-        self.start_transfer   = Signal()
-        self.final_word       = Signal()
+        super().__init__({
+            "address":         In(32),
+            "register_space":  In(1),
+            "perform_write":   In(1),
+            "single_page":     In(1),
+            "start_transfer":  In(1),
+            "final_word":      In(1),
 
-        # Status signals.
-        self.idle             = Signal()
-        self.read_ready       = Signal()
-        self.write_ready      = Signal()
+            # Status signals.
+            "idle":            Out(1),
+            "read_ready":      Out(1),
+            "write_ready":     Out(1),
 
-        # Data signals.
-        self.read_data        = Signal(32)
-        self.write_data       = Signal(32)
+            # Data signals.
+            "read_data":       Out(32),
+            "write_data":      In(32),
+        })
 
 
     def elaborate(self, platform):

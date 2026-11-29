@@ -11,7 +11,8 @@ from amaranth.sim import Simulator
 
 from luna.gateware.test.utils import LunaGatewareTestCase, usb_domain_test_case
 
-from luna.gateware.utils.rec import Record, DIR_FANIN, DIR_FANOUT
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from luna.gateware.interface.ulpi import ULPIControlTranslator, ULPIRegisterWindow, ULPIRxEventDecoder, ULPITransmitTranslator, \
     UTMITranslator
 
@@ -176,17 +177,11 @@ class ULPIRxEventDecoderTest(LunaGatewareTestCase):
 
     def instantiate_dut(self):
 
-        self.ulpi = Record([
-            ("dir", [
-                ("i", 1),
-            ]),
-            ("nxt", [
-                ("i", 1),
-            ]),
-            ("data", [
-                ("i", 8),
-            ])
-        ])
+        self.ulpi = wiring.Signature({
+            "dir":  Out(wiring.Signature({"i": In(1)})),
+            "nxt":  Out(wiring.Signature({"i": In(1)})),
+            "data": Out(wiring.Signature({"i": In(8)})),
+        }).create(path=("ulpi",))
 
         return ULPIRxEventDecoder(ulpi_bus=self.ulpi)
 
@@ -421,12 +416,12 @@ class UTMITranslatorOutputTest(unittest.TestCase):
     """ The translator at its ULPI pins. """
 
     def simulate(self, testbench):
-        ulpi = Record([
-            ('data', [('i', 8, DIR_FANIN), ('o', 8, DIR_FANOUT), ('oe', 1, DIR_FANOUT)]),
-            ('nxt',  [('i', 1, DIR_FANIN)]),
-            ('stp',  [('o', 1, DIR_FANOUT)]),
-            ('dir',  [('i', 1, DIR_FANIN)]),
-        ])
+        ulpi = wiring.Signature({
+            "data": Out(wiring.Signature({"i": In(8), "o": Out(8), "oe": Out(1)})),
+            "nxt":  Out(wiring.Signature({"i": In(1)})),
+            "stp":  Out(wiring.Signature({"o": Out(1)})),
+            "dir":  Out(wiring.Signature({"i": In(1)})),
+        }).create(path=("ulpi",))
         utmi = UTMITranslator(ulpi=ulpi, handle_clocking=False)
         m = Module()
         m.domains.usb = ClockDomain()

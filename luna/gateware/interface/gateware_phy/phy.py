@@ -80,8 +80,8 @@ class GatewarePHY(Elaboratable):
     Parameters
     -----------
 
-    io: Record(d_p, d_n, [pullup], [pulldown], [vbus_valid])
-        A record containing the raw I/O signals to be used to drive our I/O-based USB connnection.
+    io: object with d_p, d_n, [pullup], [pulldown], [vbus_valid]
+        A (requested resource) object holding the raw I/O signals to be used to drive our I/O-based USB connnection.
         The ``d_p`` and ``d_n`` signals are mandatory; the ``pullup``, ``pulldown``,
         and ``vbus_valid`` signals are optional.
     """

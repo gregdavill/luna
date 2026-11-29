@@ -16,6 +16,7 @@ import subprocess
 from abc                 import ABCMeta, abstractmethod
 
 from amaranth            import Cat, DomainRenamer, Elaboratable, Module, Signal
+from amaranth.lib.wiring import connect, flipped
 from amaranth.lib.cdc    import FFSynchronizer
 from amaranth.lib.fifo   import AsyncFIFOBuffered
 from amaranth.lib.memory import Memory
@@ -287,8 +288,8 @@ class SyncSerialILA(Elaboratable):
             clock_phase=self.clock_phase
         )
         m.submodules.spi = interface
+        connect(m, flipped(self.spi), interface.spi)
         m.d.comb += [
-            interface.spi      .connect(self.spi),
 
             # Always output the captured sample.
             interface.word_out .eq(self.ila.captured_sample)

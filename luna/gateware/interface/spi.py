@@ -8,21 +8,33 @@
 
 from amaranth import Signal, Module, Cat, Elaboratable
 from amaranth.lib        import wiring
-from amaranth.lib.wiring import In, Out
-from ..utils.rec import Record, DIR_FANIN, DIR_FANOUT
+from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ..test.utils import LunaGatewareTestCase, sync_test_case
 
-class SPIBus(Record):
-    """ Record representing an SPI bus. """
+class SPIBus(wiring.PureInterface):
+    """ Interface representing an SPI bus, with directions from the device's (target's) point of view. """
 
-    def __init__(self):
-        super().__init__([
-            ('sck', 1, DIR_FANIN),
-            ('sdi', 1, DIR_FANIN),
-            ('sdo', 1, DIR_FANOUT),
-            ('cs',  1, DIR_FANIN)
-        ])
+    class Signature(wiring.Signature):
+        """ Signature of an :class:`SPIBus`, from the device's point of view. """
+
+        def __init__(self):
+            super().__init__({
+                "sck": In(1),
+                "sdi": In(1),
+                "sdo": Out(1),
+                "cs":  In(1),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return SPIBus(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
 class SPIDeviceInterface(wiring.Component):
@@ -54,10 +66,10 @@ class SPIDeviceInterface(wiring.Component):
 
 
         # SPI
-        self.spi = SPIBus()
 
         # Data I/O
         super().__init__({
+            "spi":            Out(SPIBus.Signature()),
             "word_in":        Out(self.word_size),
             "word_out":       In(self.word_size),
             "word_accepted":  Out(1),
@@ -267,10 +279,10 @@ class SPICommandInterface(wiring.Component):
 
 
         # SPI
-        self.spi = SPIBus()
 
         # Command I/O.
         super().__init__({
+            "spi":            Out(SPIBus.Signature()),
             "command":        Out(self.command_size),
             "command_ready":  Out(1),
 
@@ -445,12 +457,12 @@ class SPIRegisterInterface(wiring.Component):
         self.default_read_value  = default_read_value
 
         super().__init__({
+            "spi":            Out(SPIBus.Signature()),
             "idle":     Out(1),
             "stalled":  Out(1),
         })
 
         # Create our SPI I/O.
-        self.spi = SPIBus()
 
         #
         # Internal details.
@@ -629,8 +641,8 @@ class SPIRegisterInterface(wiring.Component):
         """
 
         # Connect up our SPI transceiver submodule.
+        connect(m, flipped(self.spi), self.interface.spi)
         m.d.comb += [
-            self.interface.spi  .connect(self.spi),
             self.idle           .eq(self.interface.idle),
             self.stalled        .eq(self.interface.stalled)
         ]
@@ -681,7 +693,7 @@ class SPIRegisterInterface(wiring.Component):
 
 
 
-class SPIMultiplexer(Elaboratable):
+class SPIMultiplexer(wiring.Component):
     """ Gateware that assists in connecting multiple SPI busses to the same shared lines. """
 
     def __init__(self, multiplexed_busses):
@@ -692,10 +704,9 @@ class SPIMultiplexer(Elaboratable):
         """
         self.multiplexed_busses = multiplexed_busses
 
-        #
-        # I/O port
-        #
-        self.shared_lines = SPIBus()
+        super().__init__({
+            "shared_lines":  Out(SPIBus.Signature()),
+        })
 
 
     def elaborate(self, platform):
