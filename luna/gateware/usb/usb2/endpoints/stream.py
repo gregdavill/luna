@@ -352,6 +352,9 @@ class USBStreamOutEndpoint(wiring.Component):
         # Stores whether we're in the middle of a transfer.
         transfer_active = Signal()
 
+        # Stores whether the current packet has carried data; a zero-length packet carries none.
+        packet_has_data = Signal()
+
         #
         # Receiver logic.
         #
@@ -398,6 +401,10 @@ class USBStreamOutEndpoint(wiring.Component):
         should_skip              = targeting_endpoint & ~expected_pid_match
 
         full_packet              = rx_cnt == self._max_packet_size - 1
+
+        # A zero-length packet we accept ends the transfer [USB2.0: 5.8.3].
+        zlp_accepted             = targeting_endpoint & interface.rx_complete & ~packet_has_data & \
+                                   okay_to_receive & ~overflow
 
         m.d.comb += [
 
@@ -452,6 +459,16 @@ class USBStreamOutEndpoint(wiring.Component):
             # Set the transfer active flag depending on whether this is a full packet.
             with m.If(rx_last):
                 m.d.usb += transfer_active.eq(full_packet)
+
+        # A zero-length packet carries no last byte, but it ends the transfer all the same.
+        with m.If(zlp_accepted):
+            m.d.usb += transfer_active.eq(0)
+
+        # Note whether the current packet carries data, from its first byte to the next token.
+        with m.If(interface.rx.valid & interface.rx.next):
+            m.d.usb += packet_has_data.eq(1)
+        with m.Elif(tokenizer.new_token):
+            m.d.usb += packet_has_data.eq(0)
 
         # Sample our FIFO space at each OUT token for us.
         with m.If(tokenizer.new_token & endpoint_number_matches & tokenizer.is_out):
