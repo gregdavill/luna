@@ -7,6 +7,8 @@
 """ Gateware that handles USB bus resets & speed detection. """
 
 from amaranth              import *
+from amaranth.lib          import wiring
+from amaranth.lib.wiring   import In, Out
 
 from .                     import USBSpeed
 from ...interface.utmi     import UTMITransmitInterface, UTMIOperatingMode, UTMITerminationSelect
@@ -48,14 +50,14 @@ def _generate_wide_incrementer(m, platform, adder_input):
 
 
 
-class USBResetSequencer(Elaboratable):
+class USBResetSequencer(wiring.Component):
     """ Gateware that detects reset signaling on the USB bus.
 
     Attributes
     ----------
     low_speed_only: Signal(), input
         If set, the device will be forced to operate as a low-speed device.
-    prevent_high_speed: Signal(), input
+    full_speed_only: Signal(), input
         If set, the device will be prohibited from entering high-speed states; and will thus
         act like it's a full speed device (low_speed_only = 0).
     bus_busy: Signal(), input
@@ -113,35 +115,31 @@ class USBResetSequencer(Elaboratable):
     _CYCLES_3_MILLISECONDS     = _CYCLES_1_MILLISECONDS   * 3
 
 
-    def __init__(self):
+    low_speed_only:     In(1)
+    full_speed_only:    In(1)
 
-        #
-        # I/O port
-        #
-        self.low_speed_only     = Signal()
-        self.full_speed_only    = Signal()
+    bus_busy:           In(1)
+    vbus_connected:     In(1)
+    line_state:         In(2)
 
-        self.bus_busy           = Signal()
-        self.vbus_connected     = Signal()
-        self.line_state         = Signal(2)
+    disconnect:         In(1)
 
-        self.disconnect         = Signal()
+    bus_reset:          Out(1)
+    suspended:          Out(1)
 
-        self.bus_reset          = Signal()
-        self.suspended          = Signal()
+    current_speed:      Out(2, init=USBSpeed.FULL)
+    operating_mode:     Out(2, init=UTMIOperatingMode.NORMAL)
+    termination_select: Out(1, init=1)
 
-        self.current_speed      = Signal(2, init=USBSpeed.FULL)
-        self.operating_mode     = Signal(2, init=UTMIOperatingMode.NORMAL)
-        self.termination_select = Signal(1, init=1)
-
-        self.tx                 = UTMITransmitInterface()
+    tx:                 Out(UTMITransmitInterface.Signature())
 
 
     def elaborate(self, platform):
         m = Module()
 
+        vbus_connected = self.vbus_connected
         if hasattr(platform, 'ignore_phy_vbus') and platform.ignore_phy_vbus:
-            self.vbus_connected = Const(1)
+            vbus_connected = Const(1)
 
         # Event timer: keeps track of the timing of each of the individual event phases.
         timer = Signal(range(0, self._CYCLES_3_MILLISECONDS + 1))
@@ -212,7 +210,7 @@ class USBResetSequencer(Elaboratable):
                 # but also consider ourselves permanently in reset. This ensures we
                 # don't progress through the reset FSM; but also ensures the device
                 # state starts fresh with each plug.
-                with m.If(~self.vbus_connected):
+                with m.If(~vbus_connected):
                     m.d.usb  += timer.eq(0)
                     m.d.comb += self.bus_reset.eq(1)
 
@@ -255,7 +253,7 @@ class USBResetSequencer(Elaboratable):
                 # If VBUS isn't connected, our device/host relationship is effectively
                 # a blank state. We'll want to present our detection pull-up to the host,
                 # so we'll drop out of high speed.
-                with m.If(~self.vbus_connected):
+                with m.If(~vbus_connected):
                     m.d.comb += self.bus_reset.eq(1)
                     m.next = 'IS_LOW_OR_FULL_SPEED'
 
