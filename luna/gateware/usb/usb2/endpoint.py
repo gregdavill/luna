@@ -18,6 +18,7 @@ from .packet          import HandshakeExchangeInterface
 from .request         import ClearEndpointHaltInterface
 from ..stream         import USBInStreamInterface, USBOutStreamInterface
 from ...utils.bus     import OneHotMultiplexer
+from ...utils         import unflipped
 
 
 class EndpointInterface(wiring.PureInterface):
@@ -148,7 +149,7 @@ class EndpointInterface(wiring.PureInterface):
         super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
-class USBEndpointMultiplexer(Elaboratable):
+class USBEndpointMultiplexer(wiring.Component):
     """ Multiplexes access to the resources shared between multiple endpoint interfaces.
 
     Interfaces are added using :attr:`add_interface`.
@@ -162,10 +163,9 @@ class USBEndpointMultiplexer(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.shared = EndpointInterface()
+        super().__init__({
+            "shared": In(EndpointInterface.Signature()),
+        })
 
         #
         # Internals
@@ -179,7 +179,7 @@ class USBEndpointMultiplexer(Elaboratable):
         Arbitration is not performed; it's expected only one endpoint will be
         driving the transmit lines at a time.
         """
-        self._interfaces.append(interface)
+        self._interfaces.append(unflipped(interface))
 
 
     def _multiplex_signals(self, m, *, when, multiplex, sub_bus=None):
@@ -239,7 +239,7 @@ class USBEndpointMultiplexer(Elaboratable):
 
     def elaborate(self, platform):
         m = Module()
-        shared = self.shared
+        shared = unflipped(self.shared)  # (From the device's point of view.)
 
         #
         # Pass through signals being routed -to- our pre-mux interfaces.

@@ -3,12 +3,24 @@
 #
 """ Simple utility constructs for LUNA. """
 
-from amaranth import Module, Signal, Cat
+from amaranth          import Module, Signal, Cat
+from amaranth.lib      import wiring
 
 __all__ = [
     'rising_edge_detected', 'falling_edge_detected', 'any_edge_detected',
-    'past_value_of'
+    'past_value_of', 'unflipped'
 ]
+
+
+def unflipped(interface):
+    """ Returns an interface as seen from its signature's point of view.
+
+    A component's ``In`` members are flipped interfaces; this returns the interface they flip (and any
+    other interface unchanged), so code written from the signature's point of view accepts either.
+    """
+    if isinstance(interface, wiring.FlippedInterface):
+        return wiring.flipped(interface)
+    return interface
 
 
 def _single_edge_detector(m, signal, *, domain, edge='rising'):

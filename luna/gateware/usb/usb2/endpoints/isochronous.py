@@ -10,11 +10,13 @@ interfaces to hosts via isochronous pipes.
 """
 
 from amaranth       import Elaboratable, Module, Signal
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ..endpoint     import EndpointInterface
 
 
-class USBIsochronousInEndpoint(Elaboratable):
+class USBIsochronousInEndpoint(wiring.Component):
     """ Isochronous endpoint that presents a memory-like interface.
 
     Used for repeatedly streaming data to a host from a memory or memory-like interface.
@@ -64,16 +66,15 @@ class USBIsochronousInEndpoint(Elaboratable):
         self._endpoint_number = endpoint_number
         self._max_packet_size = max_packet_size
 
-        #
-        # I/O Port
-        #
-        self.interface      = EndpointInterface()
+        super().__init__({
+            "interface":      In(EndpointInterface.Signature()),
 
-        self.bytes_in_frame = Signal(range(0, self._MAX_FRAME_DATA + 1))
+            "bytes_in_frame": In(range(0, self._MAX_FRAME_DATA + 1)),
 
-        self.address        = Signal(range(0, self._MAX_FRAME_DATA))
-        self.next_address   = Signal.like(self.address)
-        self.value          = Signal(8)
+            "address":        Out(range(0, self._MAX_FRAME_DATA)),
+            "next_address":   Out(range(0, self._MAX_FRAME_DATA)),
+            "value":          In(8),
+        })
 
 
     def elaborate(self, platform):

@@ -12,11 +12,13 @@ repeatedly poll a device for status.
 
 from amaranth         import Elaboratable, Module, Signal, Array
 from amaranth.lib.cdc import FFSynchronizer
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ..endpoint     import EndpointInterface
 
 
-class USBSignalInEndpoint(Elaboratable):
+class USBSignalInEndpoint(wiring.Component):
     """ Endpoint that transmits the value of a signal to a host whenever polled.
 
     This is intended to be usable to implement a simple interrupt endpoint that polls for a status signal.
@@ -54,13 +56,12 @@ class USBSignalInEndpoint(Elaboratable):
         if self._endianness not in ("big", "little"):
             raise ValueError(f"Endianness must be 'big' or 'little', not {endianness}.")
 
-        #
-        # I/O port
-        #
-        self.signal               = Signal(self._width)
-        self.interface            = EndpointInterface()
+        super().__init__({
+            "signal":               In(self._width),
+            "interface":            In(EndpointInterface.Signature()),
 
-        self.status_read_complete = Signal()
+            "status_read_complete": Out(1),
+        })
 
 
 

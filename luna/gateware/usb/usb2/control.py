@@ -6,7 +6,8 @@
 """ Low-level USB transciever gateware -- control transfer components. """
 
 from amaranth              import Signal, Module, Elaboratable
-from amaranth.lib.wiring import connect, flipped
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out, connect, flipped
 from usb_protocol.emitters import DeviceDescriptorCollection
 from usb_protocol.types    import USBRequestType
 
@@ -17,9 +18,10 @@ from .endpoint             import EndpointInterface
 from .request              import USBSetupDecoder, USBRequestHandlerMultiplexer
 from ..request.standard    import StandardRequestHandler
 from ..stream              import USBInStreamInterface, USBOutStreamInterface
+from ...utils               import unflipped
 
 
-class USBControlEndpoint(Elaboratable):
+class USBControlEndpoint(wiring.Component):
     """ Gateware that manages control request data progression.
 
     This class is used by creating one or more *request handler* modules; which define how requests
@@ -52,16 +54,14 @@ class USBControlEndpoint(Elaboratable):
         self._endpoint_number = endpoint_number
         self._max_packet_size = max_packet_size
 
-        #
-        # I/O Port
-        #
-        self.interface = EndpointInterface()
+        super().__init__({
+            **({} if standalone else {"interface": In(EndpointInterface.Signature())}),
+        })
 
-        #
-        # Internals.
-        #
+        # In standalone mode, our interface is our own.
+        if standalone:
+            self.interface = EndpointInterface()
 
-        # List of the modules that will handle control requests.
         self._request_handlers = []
 
 
@@ -100,7 +100,7 @@ class USBControlEndpoint(Elaboratable):
 
     def elaborate(self, platform):
         m = Module()
-        interface = self.interface
+        interface = unflipped(self.interface)  # (From the device's point of view.)
 
         #
         # Test scaffolding.
@@ -132,8 +132,8 @@ class USBControlEndpoint(Elaboratable):
 
         # Create our SETUP packet decoder.
         m.submodules.setup_decoder = setup_decoder = USBSetupDecoder(utmi=self.utmi)
-        connect(m, interface.data_crc,  flipped(setup_decoder.data_crc))
-        connect(m, interface.tokenizer, flipped(setup_decoder.tokenizer))
+        connect(m, interface.data_crc,  setup_decoder.data_crc)
+        connect(m, interface.tokenizer, setup_decoder.tokenizer)
         m.d.comb += [
             setup_decoder.speed  .eq(interface.speed),
 
@@ -150,7 +150,7 @@ class USBControlEndpoint(Elaboratable):
 
         # Multiplex the output of each of our request handlers.
         m.submodules.request_mux = request_mux = USBRequestHandlerMultiplexer()
-        request_handler = request_mux.shared
+        request_handler = unflipped(request_mux.shared)
 
         # Add each of our handlers to the endpoint; and add it to our mux.
         for handler in self._request_handlers:

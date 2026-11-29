@@ -18,9 +18,10 @@ from ..endpoint            import EndpointInterface
 from ...stream             import USBOutStreamBoundaryDetector
 from ....stream.future     import Packet
 from ....memory            import TransactionalizedFIFO
+from ....utils             import unflipped
 
 
-class USBIsochronousStreamOutEndpoint(Elaboratable):
+class USBIsochronousStreamOutEndpoint(wiring.Component):
     """ Endpoint interface that receives isochronous data from the host, and produces a simple data stream.
 
     Used for repeatedly streaming data from a host to a stream or stream-like interface.
@@ -52,21 +53,16 @@ class USBIsochronousStreamOutEndpoint(Elaboratable):
         # TODO self._buffer_size = buffer_size if (buffer_size is not None) else (self._max_packet_size * 3)
         self._buffer_size = buffer_size if (buffer_size is not None) else (self._max_packet_size * 2)
 
-        #
-        # I/O port
-        #
-        self.stream = stream.Interface(
-            stream.Signature(
-                Packet(unsigned(8))
-            )
-        )
-        self.interface = EndpointInterface()
+        super().__init__({
+            "stream":    Out(stream.Signature(Packet(unsigned(8)))),
+            "interface": In(EndpointInterface.Signature()),
+        })
 
     def elaborate(self, platform):
         m = Module()
 
         stream    = self.stream
-        interface = self.interface
+        interface = unflipped(self.interface)  # (From the device's point of view.)
         tokenizer = interface.tokenizer
 
         #

@@ -11,15 +11,17 @@ connecting streams to USB endpoints.
 """
 
 from amaranth       import Elaboratable, Module, Signal
-from amaranth.lib.wiring import connect, flipped
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ..endpoint     import EndpointInterface
 from ...stream      import StreamInterface, USBOutStreamBoundaryDetector
 from ..transfer     import USBInTransferManager
 from ....memory     import TransactionalizedFIFO
+from ....utils          import unflipped
 
 
-class USBStreamInEndpoint(Elaboratable):
+class USBStreamInEndpoint(wiring.Component):
     """ Endpoint interface that transmits a simple data stream to a host.
 
     This interface is suitable for a single bulk or interrupt endpoint.
@@ -66,18 +68,17 @@ class USBStreamInEndpoint(Elaboratable):
         self._endpoint_number = endpoint_number
         self._max_packet_size = max_packet_size
 
-        #
-        # I/O port
-        #
-        self.stream    = StreamInterface()
-        self.interface = EndpointInterface()
-        self.flush     = Signal()
-        self.discard   = Signal()
+        super().__init__({
+            "stream":    In(StreamInterface.Signature()),
+            "interface": In(EndpointInterface.Signature()),
+            "flush":     In(1),
+            "discard":   In(1),
+        })
 
 
     def elaborate(self, platform):
         m = Module()
-        interface = self.interface
+        interface = unflipped(self.interface)  # (From the device's point of view.)
 
         # Create our transfer manager, which will be used to sequence packet transfers for our stream.
         m.submodules.tx_manager = tx_manager = USBInTransferManager(self._max_packet_size)
@@ -127,14 +128,14 @@ class USBStreamInEndpoint(Elaboratable):
         ]
 
         # ... and our token/handshake signals.
-        connect(m, interface.tokenizer,     flipped(tx_manager.tokenizer))
-        connect(m, interface.handshakes_in, flipped(tx_manager.handshakes_in))
+        connect(m, interface.tokenizer,     tx_manager.tokenizer)
+        connect(m, interface.handshakes_in, tx_manager.handshakes_in)
 
         return m
 
 
 
-class USBMultibyteStreamInEndpoint(Elaboratable):
+class USBMultibyteStreamInEndpoint(wiring.Component):
     """ Endpoint interface that transmits a simple data stream to a host.
 
     This interface is suitable for a single bulk or interrupt endpoint.
@@ -173,11 +174,10 @@ class USBMultibyteStreamInEndpoint(Elaboratable):
         self._endpoint_number = endpoint_number
         self._max_packet_size = max_packet_size
 
-        #
-        # I/O port
-        #
-        self.stream          = StreamInterface(payload_width=byte_width * 8)
-        self.interface       = EndpointInterface()
+        super().__init__({
+            "stream":    In(StreamInterface.Signature(payload_width=byte_width * 8)),
+            "interface": In(EndpointInterface.Signature()),
+        })
 
 
     def elaborate(self, platform):
@@ -274,7 +274,7 @@ class USBMultibyteStreamInEndpoint(Elaboratable):
 
 
 
-class USBStreamOutEndpoint(Elaboratable):
+class USBStreamOutEndpoint(wiring.Component):
     """ Endpoint interface that receives data from the host, and produces a simple data stream.
 
     This interface is suitable for a single bulk or interrupt endpoint.
@@ -305,18 +305,17 @@ class USBStreamOutEndpoint(Elaboratable):
         self._max_packet_size = max_packet_size
         self._buffer_size = buffer_size if (buffer_size is not None) else (self._max_packet_size * 2 - 1)
 
-        #
-        # I/O port
-        #
-        self.stream    = StreamInterface()
-        self.interface = EndpointInterface()
+        super().__init__({
+            "stream":    Out(StreamInterface.Signature()),
+            "interface": In(EndpointInterface.Signature()),
+        })
 
 
     def elaborate(self, platform):
         m = Module()
 
         stream    = self.stream
-        interface = self.interface
+        interface = unflipped(self.interface)  # (From the device's point of view.)
         tokenizer = interface.tokenizer
 
         #

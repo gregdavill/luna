@@ -13,6 +13,7 @@ from amaranth            import Signal, Module, Elaboratable, Cat
 from amaranth.lib        import wiring
 from amaranth.lib.wiring import In, Out, connect, flipped
 from ...utils.coding import Encoder
+from ...utils        import unflipped
 from amaranth.lib.data   import Struct
 
 from .                   import USBSpeed
@@ -128,19 +129,17 @@ class RequestHandlerInterface(wiring.PureInterface):
         super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
-class USBRequestHandler(Elaboratable):
+class USBRequestHandler(wiring.Component):
     """ Base class for USB request handler modules.
 
     I/O port:
         *: interface -- The RequestHandlerInterface we'll use.
     """
 
-    def __init__(self):
+    interface: In(RequestHandlerInterface.Signature())
 
-        #
-        # I/O port:
-        #
-        self.interface = RequestHandlerInterface()
+    def __init__(self):
+        super().__init__()
 
 
     def send_zlp(self):
@@ -159,7 +158,7 @@ class USBRequestHandler(Elaboratable):
 
 
 
-class USBSetupDecoder(Elaboratable):
+class USBSetupDecoder(wiring.Component):
     """ Gateware responsible for detecting Setup transactions.
 
     I/O port:
@@ -186,17 +185,23 @@ class USBSetupDecoder(Elaboratable):
         self.utmi          = utmi
         self.standalone    = standalone
 
-        #
-        # I/O port.
-        #
-        self.data_crc      = DataCRCInterface()
-        self.tokenizer     = TokenDetectorInterface()
-        self.timer         = InterpacketTimerInterface()
-        self.speed         = Signal(2)
+        super().__init__({
+            **({} if standalone else {
+                "data_crc":  In(DataCRCInterface.Signature()),
+                "tokenizer": In(TokenDetectorInterface.Signature()),
+                "timer":     In(InterpacketTimerInterface.Signature()),
+            }),
+            "speed":         In(2),
 
+            "packet":        Out(SetupPacket),
+            "ack":           Out(1),
+        })
 
-        self.packet        = Signal(SetupPacket)
-        self.ack           = Signal()
+        # In standalone mode, our tokenizer, timer and CRC generator are our own.
+        if standalone:
+            self.data_crc  = DataCRCInterface()
+            self.tokenizer = TokenDetectorInterface()
+            self.timer     = InterpacketTimerInterface()
 
 
     def elaborate(self, platform):
@@ -221,7 +226,7 @@ class USBSetupDecoder(Elaboratable):
         m.submodules.data_handler = data_handler = \
             USBDataPacketDeserializer(utmi=self.utmi, max_packet_size=8, create_crc_generator=self.standalone)
         if not self.standalone:
-            connect(m, self.data_crc, data_handler.data_crc)
+            connect(m, flipped(self.data_crc), data_handler.data_crc)
 
         # Instruct our interpacket timer to begin counting when we complete receiving
         # our setup packet. This will allow us to track interpacket delays.
@@ -312,7 +317,7 @@ class USBSetupDecoder(Elaboratable):
 
 
 
-class USBRequestHandlerMultiplexer(Elaboratable):
+class USBRequestHandlerMultiplexer(wiring.Component):
     """ Multiplexes multiple RequestHandlers down to a single interface.
 
     Interfaces are added using .add_interface().
@@ -323,10 +328,9 @@ class USBRequestHandlerMultiplexer(Elaboratable):
 
     def __init__(self):
 
-        #
-        # I/O port
-        #
-        self.shared = RequestHandlerInterface()
+        super().__init__({
+            "shared": In(RequestHandlerInterface.Signature()),
+        })
 
         #
         # Internals
@@ -340,11 +344,11 @@ class USBRequestHandlerMultiplexer(Elaboratable):
 
         It's expected only one handler will be driving requests at a time.
         """
-        self._interfaces.append(interface)
+        self._interfaces.append(unflipped(interface))
 
     def set_fallback_interface(self, interface: RequestHandlerInterface):
         """ Sets a RequestHandlerInterface as a fallback for unhandled requests. """
-        self._fallback = interface
+        self._fallback = unflipped(interface)
 
     def _multiplex_signals(self, m, *, when, multiplex, sub_bus=None):
         """ Helper that creates a simple priority-encoder multiplexer.
@@ -391,12 +395,12 @@ class USBRequestHandlerMultiplexer(Elaboratable):
 
     def elaborate(self, platform):
         m = Module()
-        shared = self.shared
+        shared = unflipped(self.shared)  # (From the control endpoint's point of view.)
 
         # If no fallback request handler is provided, stall all unhandled requests.
         if self._fallback is None:
             m.submodules.stall_handler = stall_handler = StallOnlyRequestHandler()
-            self._fallback = stall_handler.interface
+            self._fallback = unflipped(stall_handler.interface)
 
         #
         # Pass through signals being routed -to- our pre-mux interfaces.
@@ -464,7 +468,7 @@ class USBRequestHandlerMultiplexer(Elaboratable):
         return m
 
 
-class StallOnlyRequestHandler(Elaboratable):
+class StallOnlyRequestHandler(wiring.Component):
     """ Simple gateware request handler that only conditionally stalls requests.
 
     I/O port:
@@ -481,10 +485,9 @@ class StallOnlyRequestHandler(Elaboratable):
 
         self.condition = stall_condition or (lambda _: 1)
 
-        #
-        # I/O port
-        #
-        self.interface = RequestHandlerInterface()
+        super().__init__({
+            "interface": In(RequestHandlerInterface.Signature()),
+        })
 
 
     def elaborate(self, platform):

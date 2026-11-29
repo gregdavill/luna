@@ -11,12 +11,14 @@ Its components facilitate data transfer longer than a single packet.
 
 from amaranth            import Signal, Elaboratable, Module, Array
 from amaranth.lib.memory import Memory
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from .packet             import HandshakeExchangeInterface, TokenDetectorInterface
 from ..stream            import USBInStreamInterface
 from ...stream           import StreamInterface
 
-class USBInTransferManager(Elaboratable):
+class USBInTransferManager(wiring.Component):
     """ Sequencer that converts a long data stream (a USB *transfer*) into a burst of USB packets.
 
     This module is designed so it can serve as the core of a IN endpoint.
@@ -80,29 +82,28 @@ class USBInTransferManager(Elaboratable):
 
         self._max_packet_size = max_packet_size
 
-        #
-        # I/O port
-        #
-        self.active           = Signal()
+        super().__init__({
+            "active":           In(1),
 
-        self.transfer_stream  = StreamInterface()
-        self.packet_stream    = USBInStreamInterface()
+            "transfer_stream":  In(StreamInterface.Signature()),
+            "packet_stream":    Out(USBInStreamInterface.Signature()),
 
-        self.flush            = Signal()
-        self.discard          = Signal()
+            "flush":            In(1),
+            "discard":          In(1),
 
-        # Note: we'll start with DATA1 in our register; as we'll toggle our data PID
-        # before we send.
-        self.data_pid         = Signal(2, init=1)
-        self.buffer_toggle    = Signal()
+            # Note: we'll start with DATA1 in our register; as we'll toggle our data PID
+            # before we send.
+            "data_pid":         Out(2, init=1),
+            "buffer_toggle":    Out(1),
 
-        self.tokenizer        = TokenDetectorInterface()
-        self.handshakes_in    = HandshakeExchangeInterface(is_detector=True)
-        self.handshakes_out   = HandshakeExchangeInterface(is_detector=False)
+            "tokenizer":        In(TokenDetectorInterface.Signature()),
+            "handshakes_in":    In(HandshakeExchangeInterface.Signature()),
+            "handshakes_out":   Out(HandshakeExchangeInterface.Signature()),
 
-        self.generate_zlps    = Signal()
-        self.start_with_data1 = Signal()
-        self.reset_sequence   = Signal()
+            "generate_zlps":    In(1),
+            "start_with_data1": In(1),
+            "reset_sequence":   In(1),
+        })
 
 
     def elaborate(self, platform):

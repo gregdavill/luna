@@ -14,6 +14,7 @@ from luna                      import configure_default_logging
 
 from amaranth                  import Signal, Module, Elaboratable, Const, Array, Mux
 from amaranth.lib.wiring import connect, flipped
+from ...utils                  import unflipped
 from usb_protocol.emitters     import DeviceDescriptorCollection
 
 from ...interface.ulpi         import UTMITranslator
@@ -306,7 +307,7 @@ class USBDevice(Elaboratable):
 
         # Create our endpoint multiplexer...
         m.submodules.endpoint_mux = endpoint_mux = USBEndpointMultiplexer()
-        endpoint_collection = endpoint_mux.shared
+        endpoint_collection = unflipped(endpoint_mux.shared)  # (From our point of view.)
 
         # Connect our timer and CRC interfaces.
         timer.add_interface(endpoint_collection.timer)

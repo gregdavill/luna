@@ -10,12 +10,14 @@ interfaces to hosts via isochronous pipes.
 """
 
 from amaranth      import *
-from amaranth.lib  import stream
+from amaranth.lib  import stream, wiring
+from amaranth.lib.wiring import In, Out
 
 from ..endpoint    import EndpointInterface
+from ....utils     import unflipped
 
 
-class USBIsochronousStreamInEndpoint(Elaboratable):
+class USBIsochronousStreamInEndpoint(wiring.Component):
     """ Isochronous endpoint that presents a stream-like interface.
 
     Used for repeatedly streaming data to a host from a stream-like interface.
@@ -64,21 +66,20 @@ class USBIsochronousStreamInEndpoint(Elaboratable):
         self._endpoint_number = endpoint_number
         self._max_packet_size = max_packet_size
 
-        #
-        # I/O Port
-        #
-        self.interface      = EndpointInterface()
-        self.stream         = stream.Interface(stream.Signature(unsigned(8)))
-        self.data_requested = Signal()
-        self.frame_finished = Signal()
+        super().__init__({
+            "interface":      In(EndpointInterface.Signature()),
+            "stream":         In(stream.Signature(unsigned(8))),
+            "data_requested": Out(1),
+            "frame_finished": Out(1),
 
-        self.bytes_in_frame = Signal(range(0, self._MAX_FRAME_DATA + 1))
+            "bytes_in_frame": In(range(0, self._MAX_FRAME_DATA + 1)),
+        })
 
     def elaborate(self, platform):
         m = Module()
 
         # Shortcuts.
-        interface        = self.interface
+        interface        = unflipped(self.interface)  # (From the device's point of view.)
         tx_stream        = interface.tx
         new_frame        = interface.tokenizer.new_frame
 
