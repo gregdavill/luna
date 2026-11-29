@@ -1,4 +1,6 @@
 from amaranth import Elaboratable, Signal, Module
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 
 __all__ = [
@@ -6,7 +8,7 @@ __all__ = [
 ]
 
 
-class Encoder(Elaboratable):
+class Encoder(wiring.Component):
     """Encode one-hot to binary.
 
     If one bit in ``i`` is asserted, ``n`` is low and ``o`` indicates the asserted bit.
@@ -29,9 +31,11 @@ class Encoder(Elaboratable):
     def __init__(self, width):
         self.width = width
 
-        self.i = Signal(width)
-        self.o = Signal(range(width))
-        self.n = Signal()
+        super().__init__({
+            "i":  In(width),
+            "o":  Out(range(width)),
+            "n":  Out(1),
+        })
 
     def elaborate(self, platform):
         m = Module()

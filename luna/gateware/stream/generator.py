@@ -8,10 +8,12 @@
 
 from amaranth            import Array, Const, DomainRenamer, Elaboratable, Module, Signal
 from amaranth.lib.memory import Memory
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from .                   import StreamInterface
 
 
-class ConstantStreamGenerator(Elaboratable):
+class ConstantStreamGenerator(wiring.Component):
     """ Gateware that generates stream of constant data.
 
     Attributes
@@ -62,28 +64,27 @@ class ConstantStreamGenerator(Elaboratable):
         self._endianness       = data_endianness
         self._max_length_width = max_length_width
 
-        #
-        # I/O port.
-        #
-        self.start           = Signal()
-        self.done            = Signal()
+        super().__init__({
+            "start":              In(1),
+            "done":               Out(1),
 
-        # If we have a data width, apply it to our stream type; otherwise, use its defaults.
-        if data_width:
-            self.stream      = stream_type(payload_width=data_width)
-            self._data_width = data_width
-        else:
-            self.stream      = stream_type()
-            self._data_width = len(self.stream.data)
+            # If we have a data width, apply it to our stream type; otherwise, use its defaults.
+            "stream":             Out(stream_type.Signature(payload_width=data_width) if data_width else
+                                      stream_type.Signature()),
 
-        self.start_position = Signal(range(self._data_length))
+            "start_position":     In(range(self._data_length)),
 
-        # If we have a maximum length width, include it in our I/O port.
+            # If we have a maximum length width, include it in our I/O port.
+            **({
+                "max_length":     In(max_length_width),
+                "output_length":  Out(max_length_width),
+            } if max_length_width else {}),
+        })
+
+        self._data_width = len(self.stream.data)
+
         # Otherwise, use a constant.
-        if max_length_width:
-            self.max_length        = Signal(max_length_width)
-            self.output_length     = Signal.like(self.max_length)
-        else:
+        if not max_length_width:
             self.max_length = self._data_length
 
 
@@ -348,7 +349,7 @@ class ConstantStreamGenerator(Elaboratable):
 
 
 
-class StreamSerializer(Elaboratable):
+class StreamSerializer(wiring.Component):
     """ Gateware that serializes a short Array input onto a stream.
 
     I/O port:
@@ -378,22 +379,21 @@ class StreamSerializer(Elaboratable):
         self.data_width     = data_width
         self.data_length    = data_length
 
-        #
-        # I/O port.
-        #
-        self.start          = Signal()
-        self.done           = Signal()
+        super().__init__({
+            "start":          In(1),
+            "done":           Out(1),
 
-        self.data           = Array(Signal(data_width, name=f"datum_{i}") for i in range(data_length))
-        self.stream         = stream_type(payload_width=data_width)
+            "data":           In(data_width).array(data_length),
+            "stream":         Out(stream_type.Signature(payload_width=data_width)),
 
-        self.start_position = Signal(range(self.data_length))
+            "start_position": In(range(self.data_length)),
 
-        # If we have a maximum length width, include it in our I/O port.
+            # If we have a maximum length width, include it in our I/O port.
+            **({"max_length": In(max_length_width)} if max_length_width else {}),
+        })
+
         # Otherwise, use a constant.
-        if max_length_width:
-            self.max_length = Signal(max_length_width)
-        else:
+        if not max_length_width:
             self.max_length = self.data_length
 
 
@@ -454,7 +454,7 @@ class StreamSerializer(Elaboratable):
 
             # STREAMING -- we're actively transmitting data
             with m.State('STREAMING'):
-                m.d.comb += self.stream.payload.eq(self.data[position_in_stream])
+                m.d.comb += self.stream.payload.eq(Array(self.data)[position_in_stream])
 
                 # If the current data byte is accepted, move past it.
                 with m.If(self.stream.ready):

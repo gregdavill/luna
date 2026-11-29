@@ -9,12 +9,14 @@ This module contains definitions of memory units that work well for USB applicat
 """
 
 from amaranth            import Cat, Elaboratable, Module, ResetSignal, Signal, DomainRenamer
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.lib.cdc    import AsyncFFSynchronizer, FFSynchronizer
 from amaranth.lib.memory import Memory
 from amaranth.utils      import exact_log2
 
 
-class TransactionalizedFIFO(Elaboratable):
+class TransactionalizedFIFO(wiring.Component):
     """ Transactionalized, buffer first-in-first-out queue.
 
     This FIFO is "transactionalized", which means that it allows sets of reads and writes to be "undone".
@@ -83,22 +85,21 @@ class TransactionalizedFIFO(Elaboratable):
         self.name   = name
         self.domain = domain
 
-        #
-        # I/O port
-        #
-        self.read_data        = Signal(width)
-        self.read_en          = Signal()
-        self.read_commit      = Signal()
-        self.read_discard     = Signal()
-        self.empty            = Signal()
+        super().__init__({
+            "read_data":        Out(width),
+            "read_en":          In(1),
+            "read_commit":      In(1),
+            "read_discard":     In(1),
+            "empty":            Out(1),
 
-        self.write_data       = Signal(width)
-        self.write_en         = Signal()
-        self.write_commit     = Signal()
-        self.write_discard    = Signal()
-        self.full             = Signal()
+            "write_data":       In(width),
+            "write_en":         In(1),
+            "write_commit":     In(1),
+            "write_discard":    In(1),
+            "full":             Out(1),
 
-        self.space_available  = Signal(range(0, depth + 1))
+            "space_available":  Out(range(0, depth + 1)),
+        })
 
 
     def elaborate(self, platform):
@@ -226,7 +227,7 @@ class TransactionalizedFIFO(Elaboratable):
 
 
 
-class FastAsyncFIFO(Elaboratable):
+class FastAsyncFIFO(wiring.Component):
     """ Clock domain crossing FIFO whose read side runs from registers.
 
     :class:`amaranth.lib.fifo.AsyncFIFO` derives ``r_rdy`` from a combinational compare of its Gray
@@ -276,17 +277,16 @@ class FastAsyncFIFO(Elaboratable):
         self._w_domain = w_domain
         self._r_domain = r_domain
 
-        #
-        # I/O port
-        #
-        self.w_data = Signal(width)
-        self.w_en   = Signal()
-        self.w_rdy  = Signal()
+        super().__init__({
+            "w_data":  In(width),
+            "w_en":    In(1),
+            "w_rdy":   Out(1),
 
-        self.r_data = Signal(width)
-        self.r_en   = Signal()
-        self.r_rdy  = Signal()
-        self.r_rst  = Signal()
+            "r_data":  Out(width),
+            "r_en":    In(1),
+            "r_rdy":   Out(1),
+            "r_rst":   Out(1),
+        })
 
 
     def elaborate(self, platform):

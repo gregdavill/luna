@@ -7,10 +7,12 @@
 """ Stream multiplexers/arbiters. """
 
 from amaranth       import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from .              import StreamInterface
 
 
-class StreamMultiplexer(Elaboratable):
+class StreamMultiplexer(wiring.Component):
     """ Gateware that merges a collection of StreamInterfaces into a single interface.
 
     This variant performs no scheduling. Assumes that only one stream will be communicating at once.
@@ -30,10 +32,9 @@ class StreamMultiplexer(Elaboratable):
         # Collection that stores each of the interfaces added to this bus.
         self._inputs = []
 
-        #
-        # I/O port
-        #
-        self.output = stream_type()
+        super().__init__({
+            "output":  Out((stream_type()).signature),
+        })
 
 
     def add_input(self, input_interface):
@@ -66,7 +67,7 @@ class StreamMultiplexer(Elaboratable):
 
 
 
-class StreamArbiter(Elaboratable):
+class StreamArbiter(wiring.Component):
     """ Gateware that merges a collection of StreamInterfaces into a single interface.
 
     This variant uses a simple priority scheduler; and will use a standard valid/ready handshake
@@ -100,12 +101,11 @@ class StreamArbiter(Elaboratable):
         self._holds     = []
         self._pausables = []
 
-        #
-        # I/O port
-        #
-        self.source = stream_type()
-        self.idle   = Signal()
-        self.pause  = Signal()
+        super().__init__({
+            "source":  Out((stream_type()).signature),
+            "idle":    Out(1),
+            "pause":   In(1),
+        })
 
 
     def add_stream(self, stream, *, hold=None, pausable=True):

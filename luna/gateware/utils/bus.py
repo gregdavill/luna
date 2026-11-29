@@ -10,10 +10,12 @@ import operator
 import functools
 
 from amaranth            import Elaboratable, Signal, Module
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 from .coding import Encoder
 
 
-class OneHotMultiplexer(Elaboratable):
+class OneHotMultiplexer(wiring.Component):
     """ Gateware that merges a collection of busses into a single bus.
 
     The busses joined must meet the following conditions:
@@ -51,10 +53,9 @@ class OneHotMultiplexer(Elaboratable):
         # Collection that stores each of the interfaces added to this bus.
         self._inputs = []
 
-        #
-        # I/O port
-        #
-        self.output = interface_type()
+        super().__init__({
+            "output": Out(interface_type().signature),
+        })
 
 
     def add_interface(self, input_interface):
