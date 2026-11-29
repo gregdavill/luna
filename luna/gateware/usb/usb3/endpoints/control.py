@@ -6,6 +6,7 @@
 """ Low-level USB3 transciever gateware -- control transfer components. """
 
 from amaranth import *
+from amaranth.lib.wiring import connect, flipped
 
 from usb_protocol.emitters    import DeviceDescriptorCollection
 from usb_protocol.types       import USBRequestType, USBDirection
@@ -159,16 +160,14 @@ class USB3ControlEndpoint(Elaboratable):
             ]
 
         # The remainder of our signals are always hooked up.
+        connect(m, interface.handshakes_in,  flipped(request_interface.handshakes_in))
+        connect(m, interface.handshakes_out, flipped(request_interface.handshakes_out))
         m.d.comb += [
             # Transmit (the stream and its length: below). Note that our transmit direction is always
             # set to OUT; even though we're sending data to the host, per [USB3.2r1: 8.12.2].
             interface.tx_sequence_number   .eq(0),
             interface.tx_endpoint_number   .eq(self._endpoint_number),
             interface.tx_direction         .eq(USBDirection.OUT),
-
-            # Status.
-            interface.handshakes_in        .connect(request_interface.handshakes_in),
-            interface.handshakes_out       .connect(request_interface.handshakes_out),
 
             # Address / config management.
             request_interface.active_config.eq(interface.active_config),

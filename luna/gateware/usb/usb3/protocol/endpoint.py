@@ -9,6 +9,7 @@ import operator
 import functools
 
 from amaranth import *
+from amaranth.lib.wiring import connect, flipped
 
 from .transaction import HandshakeGeneratorInterface, HandshakeReceiverInterface
 
@@ -202,6 +203,9 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
         m.d.ss += [ep_halted.eq(halted), ep_sequence_reset.eq(sequence_reset)]
 
         for interface in self._interfaces:
+            # Handshake exchange.
+            connect(m, shared.handshakes_in, flipped(interface.handshakes_in))
+
             m.d.comb += [
 
                 # Rx interface.
@@ -210,9 +214,6 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
                 interface.rx_complete            .eq(shared.rx_complete),
                 interface.rx_invalid             .eq(shared.rx_invalid),
                 interface.rx_new_header          .eq(shared.rx_new_header),
-
-                # Handshake exchange.
-                shared.handshakes_in             .connect(interface.handshakes_in),
 
                 # State signals.
                 interface.ep_reset               .eq(ep_reset),
@@ -290,13 +291,14 @@ class SuperSpeedEndpointMultiplexer(Elaboratable):
                 handshakes_out = interface.handshakes_out
                 with conditional(handshakes_out.send_ack | handshakes_out.send_stall |
                                  handshakes_out.send_nrdy | handshakes_out.send_erdy):
-                    m.d.comb += shared.handshakes_out.connect(handshakes_out, exclude={'ready', 'done'})
+                    m.d.comb += [getattr(shared.handshakes_out, name).eq(getattr(handshakes_out, name))
+                        for name in HandshakeGeneratorInterface.REQUEST_FIELDS]
                     m.d.ss   += handshake_owner.eq(1 << index)
                 conditional = m.Elif
         with m.Else():
             for index, interface in enumerate(self._interfaces):
                 with m.If(handshake_owner[index]):
-                    m.d.comb += shared.handshakes_out.connect(interface.handshakes_out)
+                    connect(m, shared.handshakes_out, flipped(interface.handshakes_out))
             with m.If(shared.handshakes_out.done):
                 m.d.ss += handshake_owner.eq(0)
 

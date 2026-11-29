@@ -6,7 +6,8 @@
 """ Protocol-level Transaction Packet (flow control header) generation. """
 
 from amaranth import *
-from ....utils.rec import Record, DIR_FANOUT, DIR_FANIN
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from usb_protocol.types import USBDirection
 from usb_protocol.types.superspeed import HeaderPacketType, TransactionPacketSubtype
@@ -17,8 +18,10 @@ from ..link.header import HeaderQueue, HeaderPacket
 # Interfaces.
 #
 
-class HandshakeGeneratorInterface(Record):
+class HandshakeGeneratorInterface(wiring.PureInterface):
     """ Interface used by an endpoint to generate transaction packets.
+
+    Directions are given from the handshake generator's point of view.
 
     Attributes
     -----------
@@ -28,9 +31,19 @@ class HandshakeGeneratorInterface(Record):
         If set, an ACK will be interpreted as a request to re-send the relevant packet.
     next_sequence: Signal(5), input to handshake generator
         Reports the next expected data packet sequence number to the host.
+    number_of_packets: Signal(5), input to handshake generator
+        The NumP of an ACK (0: no more packets can be accepted) or ERDY (0 is sent as 1).
+    direction: Signal(), input to handshake generator
+        The endpoint direction of an NRDY or ERDY (USBDirection).
 
     send_ack: Signal(), input to handshake generator
         Strobe; requests generation of an ACK packet.
+    send_stall: Signal(), input to handshake generator
+        Strobe; requests generation of a STALL packet.
+    send_nrdy: Signal(), input to handshake generator
+        Strobe; requests generation of an NRDY packet.
+    send_erdy: Signal(), input to handshake generator
+        Strobe; requests generation of an ERDY packet.
 
     ready: Signal(), output from handshake generator
         Asserted when the handshake generator is ready to accept new signals.
@@ -38,66 +51,103 @@ class HandshakeGeneratorInterface(Record):
         Strobe; pulsed when a requested send is complete.
     """
 
-    def __init__(self):
-        super().__init__([
+    #: The members an endpoint drives: the parameters and commands of a request.
+    REQUEST_FIELDS = ('endpoint_number', 'retry_required', 'next_sequence', 'number_of_packets',
+        'direction', 'send_ack', 'send_stall', 'send_nrdy', 'send_erdy')
 
-            # Parameters.
-            ('endpoint_number', 7, DIR_FANIN),
-            ('retry_required',  1, DIR_FANIN),
-            ('next_sequence',   5, DIR_FANIN),
-            ('number_of_packets', 5, DIR_FANIN), # ACK NumP (0: can't accept more); ERDY NumP (0 sent as 1).
-            ('direction',         1, DIR_FANIN), # NRDY/ERDY endpoint direction (USBDirection).
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`HandshakeGeneratorInterface`, from the generator's point of view. """
 
-            # Commands.
-            ('send_ack',        1, DIR_FANIN),
-            ('send_stall',      1, DIR_FANIN),
-            ('send_nrdy',       1, DIR_FANIN),
-            ('send_erdy',       1, DIR_FANIN),
+        def __init__(self):
+            super().__init__({
 
-            # Status.
-            ('ready',           1, DIR_FANOUT),
-            ('done',            1, DIR_FANOUT),
+                # Parameters.
+                "endpoint_number":   In(7),
+                "retry_required":    In(1),
+                "next_sequence":     In(5),
+                "number_of_packets": In(5), # ACK NumP (0: can't accept more); ERDY NumP (0 sent as 1).
+                "direction":         In(1), # NRDY/ERDY endpoint direction (USBDirection).
 
-        ])
+                # Commands.
+                "send_ack":          In(1),
+                "send_stall":        In(1),
+                "send_nrdy":         In(1),
+                "send_erdy":         In(1),
+
+                # Status.
+                "ready":             Out(1),
+                "done":              Out(1),
+
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return HandshakeGeneratorInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
 
 
-class HandshakeReceiverInterface(Record):
-    """ Interface used by an endpoint to generate transaction packets.
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
+
+
+class HandshakeReceiverInterface(wiring.PureInterface):
+    """ Interface used by a transaction packet receiver to report handshakes to endpoints.
+
+    All of its signals are driven by the receiver.
 
     Attributes
     -----------
-    endpoint_number: Signal(7), input to handshake generator
-        The endpoint number associated with the transaction packet to be generated.
-    retry_required: Signal(), input to handshake generator
-        If set, an ACK will be interpreted as a request to re-send the relevant packet.
-    next_sequence: Signal(5), input to handshake generator
-        Reports the next expected data packet sequence number to the host.
+    endpoint_number: Signal(7), output from handshake receiver
+        The endpoint number of the most recent transaction packet.
+    retry_required: Signal(), output from handshake receiver
+        The Retry flag of the most recent ACK.
+    next_sequence: Signal(5), output from handshake receiver
+        The sequence number of the next data packet the host expects.
+    direction: Signal(), output from handshake receiver
+        The direction of the most recent ACK.
+    host_error: Signal(), output from handshake receiver
+        The Host Error flag of the most recent ACK.
+    packets_pending: Signal(), output from handshake receiver
+        The Packets Pending flag of the most recent ACK.
+    number_of_packets: Signal(5), output from handshake receiver
+        The NumP field of the most recent ACK.
 
-    send_ack: Signal(), input to handshake generator
-        Strobe; requests generation of an ACK packet.
-
-    ready: Signal(), output from handshake generator
-        Asserted when the handshake generator is ready to accept new signals.
-    done: Signal(), output from handshake geneartor.
-        Strobe; pulsed when a requested send is complete.
+    status_received: Signal(), output from handshake receiver
+        Strobe; pulsed when a STATUS transaction packet is received.
+    ack_received: Signal(), output from handshake receiver
+        Strobe; pulsed when an ACK transaction packet is received.
     """
 
-    def __init__(self):
-        super().__init__([
+    class Signature(wiring.Signature):
+        """ Signature of a :class:`HandshakeReceiverInterface`, from the receiver's point of view. """
 
-            # Parameters.
-            ('endpoint_number',   7, DIR_FANOUT),
-            ('retry_required',    1, DIR_FANOUT),
-            ('next_sequence',     5, DIR_FANOUT),
-            ('direction',         1, DIR_FANOUT),
-            ('host_error',        1, DIR_FANOUT),
-            ('packets_pending',   1, DIR_FANOUT),
-            ('number_of_packets', 5, DIR_FANOUT),
+        def __init__(self):
+            super().__init__({
 
-            # Commands.
-            ('status_received',   1, DIR_FANOUT),
-            ('ack_received',      1, DIR_FANOUT),
-        ])
+                # Parameters.
+                "endpoint_number":   Out(7),
+                "retry_required":    Out(1),
+                "next_sequence":     Out(5),
+                "direction":         Out(1),
+                "host_error":        Out(1),
+                "packets_pending":   Out(1),
+                "number_of_packets": Out(5),
+
+                # Commands.
+                "status_received":   Out(1),
+                "ack_received":      Out(1),
+            })
+
+        def __eq__(self, other):
+            return type(other) is type(self)
+
+        def create(self, *, path=None, src_loc_at=0):
+            return HandshakeReceiverInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+
+
+    def __init__(self, *, signature=None, path=None, src_loc_at=0):
+        super().__init__(signature or self.Signature(), path=path, src_loc_at=1 + src_loc_at)
 
 
 #
@@ -366,7 +416,8 @@ class TransactionPacketReceiver(Elaboratable):
         # Decode from the header queue combinationally, then register our outputs: the queue's
         # output mux otherwise feeds every consumer's state in one cycle (125MHz timing).
         interface   = HandshakeReceiverInterface()
-        m.d.ss += self.interface.eq(interface)
+        m.d.ss += [getattr(self.interface, name).eq(getattr(interface, name))
+            for name in interface.signature.members]
 
         # Figure out the vitals for the relevant packet.
         new_packet = header_sink.valid

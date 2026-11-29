@@ -6,6 +6,7 @@
 """ USB3 link-layer abstraction."""
 
 from amaranth import *
+from amaranth.lib.wiring import connect, flipped
 
 from ..link.header    import HeaderQueueArbiter, HeaderQueueDemultiplexer
 from ...stream        import USBRawSuperSpeedStream
@@ -135,11 +136,11 @@ class USB3ProtocolLayer(Elaboratable):
             link.data_sink_direction        .eq(endpoint_interface.tx_direction),
             link.data_sink_end_of_burst     .eq(endpoint_interface.tx_end_of_burst),
             endpoint_interface.tx_idle      .eq(link.data_sink_idle),
-
-            # Handshake exchange interface.
-            tp_generator.interface          .connect(endpoint_interface.handshakes_out),
-            tp_receiver.interface           .connect(endpoint_interface.handshakes_in)
         ]
+
+        # Handshake exchange interface.
+        connect(m, tp_generator.interface, flipped(endpoint_interface.handshakes_out))
+        connect(m, tp_receiver.interface,  flipped(endpoint_interface.handshakes_in))
 
 
         return m

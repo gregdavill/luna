@@ -8,6 +8,7 @@ data packet transmitter. """
 import unittest
 
 from amaranth import *
+from amaranth.lib.wiring import connect, flipped
 from amaranth.sim import Simulator
 from usb_protocol.types import USBDirection
 
@@ -32,7 +33,7 @@ class HandshakeTop(Elaboratable):
         for interface in self.endpoints:
             mux.add_interface(interface)
         m.submodules.generator = self.generator = generator = TransactionPacketGenerator()
-        m.d.comb += generator.interface.connect(mux.shared.handshakes_out)
+        connect(m, generator.interface, flipped(mux.shared.handshakes_out))
         self.tp = NRDYHeaderPacket()
         m.d.comb += self.tp.eq(generator.header_source.header.as_value())
         return m

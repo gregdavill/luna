@@ -11,6 +11,7 @@ to your own designs; including the core :class:`USBSuperSpeedDevice` class.
 import logging
 
 from amaranth import *
+from amaranth.lib.wiring import connect, flipped
 
 from usb_protocol.emitters import DeviceDescriptorCollection
 
@@ -187,11 +188,11 @@ class USBSuperSpeedDevice(Elaboratable):
             protocol.endpoint_interface.tx_direction        .eq(endpoint_collection.tx_direction),
             protocol.endpoint_interface.tx_end_of_burst     .eq(endpoint_collection.tx_end_of_burst),
             endpoint_collection.tx_idle                     .eq(protocol.endpoint_interface.tx_idle),
-
-            # Handshake interface.
-            protocol.endpoint_interface.handshakes_out      .connect(endpoint_collection.handshakes_out),
-            protocol.endpoint_interface.handshakes_in       .connect(endpoint_collection.handshakes_in)
         ]
+
+        # Handshake interface.
+        connect(m, protocol.endpoint_interface.handshakes_out, flipped(endpoint_collection.handshakes_out))
+        connect(m, protocol.endpoint_interface.handshakes_in,  flipped(endpoint_collection.handshakes_in))
 
 
         # Pass our current address and configuration to our endpoints.
