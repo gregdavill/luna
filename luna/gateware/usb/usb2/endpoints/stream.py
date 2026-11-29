@@ -35,6 +35,10 @@ class USBStreamInEndpoint(wiring.Component):
     possible. When ``flush`` is asserted, packets of varying length will be sent as needed, according
     to the data available.
 
+    With ``end``, a transfer can also be ended after its data has been sent into the stream: an
+    ``end`` beat, which carries no data, sends the packet being filled as a short packet, or a ZLP
+    if it's empty (after a full packet, or for a transfer with no data).
+
     This implementation is double buffered; and can store a single packets worth of data while transmitting
     a second packet.
 
@@ -64,17 +68,20 @@ class USBStreamInEndpoint(wiring.Component):
     stream_api: "luna" or "amaranth"
         Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
         :class:`~luna.gateware.stream.future.Packet` payloads (``first``, ``last`` and ``data``).
+    end: bool
+        With ``stream_api="amaranth"``: whether the payload has an ``end`` flag, for ``end`` beats.
     """
 
 
-    def __init__(self, *, endpoint_number, max_packet_size, stream_api="luna"):
+    def __init__(self, *, endpoint_number, max_packet_size, stream_api="luna", end=False):
 
         self._endpoint_number = endpoint_number
         self._max_packet_size = max_packet_size
         self._stream_api      = stream_api
+        self._end             = end
 
         super().__init__({
-            "stream":    stream_port(In, stream_api=stream_api),
+            "stream":    stream_port(In, stream_api=stream_api, end=end),
             "interface": In(EndpointInterface.Signature()),
             "flush":     In(1),
             "discard":   In(1),
@@ -84,10 +91,10 @@ class USBStreamInEndpoint(wiring.Component):
     def elaborate(self, platform):
         m = Module()
         interface = unflipped(self.interface)  # (From the device's point of view.)
-        stream    = luna_stream(m, self.stream, stream_api=self._stream_api)
+        stream    = luna_stream(m, self.stream, stream_api=self._stream_api, end=self._end)
 
         # Create our transfer manager, which will be used to sequence packet transfers for our stream.
-        m.submodules.tx_manager = tx_manager = USBInTransferManager(self._max_packet_size)
+        m.submodules.tx_manager = tx_manager = USBInTransferManager(self._max_packet_size, end=self._end)
 
         # Check there has been a ClearFeature(ENDPOINT_HALT) request address to this endpoint.
         clear_endpoint_halt = \

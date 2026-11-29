@@ -37,6 +37,10 @@ class USBInTransferManager(wiring.Component):
         For this stream: ``first`` is ignored; and thus entirely optional. ``last`` is optional;
         if it is not provided; this module will send only max-length-packets, sending a new packet
         every time a full packet size is reached.
+
+        With ``end``, the stream has an ``end`` field. A beat with ``end`` set carries no data, and
+        ends the transfer after the data before it: the packet being filled is sent as it is (a
+        short packet), or, if it's empty, a zero-length packet is sent.
     packet_stream: USBInStreamInterface, output stream
         Output stream; broken into packets to be sent.
 
@@ -76,16 +80,19 @@ class USBInTransferManager(wiring.Component):
     ----------
     max_packet_size: int
         The maximum packet size for our associated endpoint, in bytes.
+    end: bool
+        Whether :attr:`transfer_stream` has an ``end`` field.
     """
 
-    def __init__(self, max_packet_size):
+    def __init__(self, max_packet_size, *, end=False):
 
         self._max_packet_size = max_packet_size
+        self._end             = end
 
         super().__init__({
             "active":           In(1),
 
-            "transfer_stream":  In(StreamInterface.Signature()),
+            "transfer_stream":  In(StreamInterface.Signature(extra_fields=[("end", 1)] if end else ())),
             "packet_stream":    Out(USBInStreamInterface.Signature()),
 
             "flush":            In(1),
@@ -176,6 +183,16 @@ class USBInTransferManager(wiring.Component):
         in_stream  = self.transfer_stream
         out_stream = self.packet_stream
 
+        # We write each byte we take from our input stream to the buffer; a transfer ends with a
+        # `last` byte, or, with `end`, an `end` beat (which carries no data).
+        write_data   = in_stream.valid & in_stream.ready
+        stream_ends  = in_stream.last & buffer_write.en
+        ending_beat  = in_stream.last
+        if self._end:
+            write_data   = write_data & ~in_stream.end
+            stream_ends  = stream_ends | (in_stream.valid & in_stream.ready & in_stream.end)
+            ending_beat  = ending_beat | in_stream.end
+
 
         # Use our memory's two ports to capture data from our transfer stream; and two emit packets
         # into our packet stream. Since we'll never receive to anywhere else, or transmit to anywhere else,
@@ -194,7 +211,7 @@ class USBInTransferManager(wiring.Component):
 
             # We're ready to receive data iff we have space in the buffer we're currently filling.
             in_stream.ready              .eq((write_fill_count != self._max_packet_size) & ~write_stream_ended),
-            buffer_write.en              .eq(in_stream.valid & in_stream.ready)
+            buffer_write.en              .eq(write_data)
         ]
 
         # Set both fill counts to zero when we discard data.
@@ -211,14 +228,14 @@ class USBInTransferManager(wiring.Component):
             m.d.usb += write_fill_count.eq(write_fill_count + 1)
 
         # If the stream ends while we're adding data to the buffer, mark this as an ended stream.
-        with m.If(in_stream.last & buffer_write.en):
+        with m.If(stream_ends):
             m.d.usb += write_stream_ended.eq(1)
 
         # A packet is completing when:
         # - There is a byte arriving from the input stream, and:
         # - It is either the last byte from the stream, or will cause us to reach max packet size.
         packet_nearly_full = (write_fill_count + 1 == self._max_packet_size)
-        packet_completing = in_stream.valid & (in_stream.last | packet_nearly_full)
+        packet_completing = in_stream.valid & (ending_beat | packet_nearly_full)
 
         # We should also send a packet when both:
         # - Our flush input is asserted
