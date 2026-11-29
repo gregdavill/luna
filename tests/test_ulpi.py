@@ -418,7 +418,7 @@ class ULPITransmitTranslatorTest(unittest.TestCase):
 
 
 class UTMITranslatorOutputTest(unittest.TestCase):
-    """ The ULPI data and STP lines come from registers: nothing reaches them between clock edges. """
+    """ The translator at its ULPI pins. """
 
     def simulate(self, testbench):
         ulpi = Record([
@@ -442,6 +442,7 @@ class UTMITranslatorOutputTest(unittest.TestCase):
 
 
     def test_random_inputs(self):
+        # The data and STP lines come from registers: none of the inputs reach them between clock edges.
         rng = random.Random(0)
 
         async def testbench(ctx, ulpi, utmi):
@@ -460,9 +461,11 @@ class UTMITranslatorOutputTest(unittest.TestCase):
         self.simulate(testbench)
 
 
-    def test_transmit_and_register_write(self):
-        # A transmit, a register write (from an op_mode change) and another transmit, to a PHY that
-        # takes a byte every third cycle.
+    def exchange(self, *, packets, op_modes):
+        """ Sends ``packets`` and makes ``op_modes`` changes, each at a cycle of its own (a dict, by
+        cycle), to a PHY that takes a byte every third cycle; returns the transfers the PHY saw, as
+        (bytes, byte driven with STP). Cycles count from when the translator has finished any register
+        writes it makes at start-up. """
         transfers = []
 
         async def testbench(ctx, ulpi, utmi):
@@ -471,7 +474,6 @@ class UTMITranslatorOutputTest(unittest.TestCase):
             ctx.set(utmi.dp_pulldown, 1)
             ctx.set(utmi.dm_pulldown, 1)
 
-            packets = {20: [0xC3, 0x11, 0x22], 130: [0x4B]}
             packet  = []
             current = None
             start   = None
@@ -489,15 +491,14 @@ class UTMITranslatorOutputTest(unittest.TestCase):
                     current = (current or []) + [data]
                 ctx.set(ulpi.nxt.i, nxt)
 
-                # Start once the translator has finished any register writes it makes at start-up.
                 quiet = 0 if ctx.get(utmi.busy) else quiet + 1
                 if start is None and quiet == 8:
                     start = cycle
                     transfers.clear()
                 if start is not None:
                     packet = packets.get(cycle - start, packet)
-                    if cycle - start == 70:
-                        ctx.set(utmi.op_mode, 0b01)
+                    if cycle - start in op_modes:
+                        ctx.set(utmi.op_mode, op_modes[cycle - start])
                 ctx.set(utmi.tx_valid, bool(packet))
                 ctx.set(utmi.tx_data, packet[0] if packet else 0)
 
@@ -507,8 +508,27 @@ class UTMITranslatorOutputTest(unittest.TestCase):
                 await ctx.tick("usb")
 
         self.simulate(testbench)
+        return transfers
+
+
+    def test_transmit_and_register_write(self):
+        # A transmit, a register write (from an op_mode change) and another transmit.
+        transfers = self.exchange(packets={20: [0xC3, 0x11, 0x22], 130: [0x4B]}, op_modes={70: 0b01})
         self.assertEqual(transfers, [
             ([0x43, 0x11, 0x22], 0x00),
             ([0x84, 0b01001001], 0x00),
             ([0x4B], 0x00),
         ])
+
+
+    def test_register_write_goes_first(self):
+        # A register write and a transmit, wanted in the same cycle: the write goes first, so the
+        # transmit runs in the mode it was sent with.
+        with self.subTest("normal"):
+            transfers = self.exchange(packets={20: [0xC3, 0x11]}, op_modes={20: 0b01})
+            self.assertEqual(transfers, [([0x84, 0b01001001], 0x00), ([0x43, 0x11], 0x00)])
+
+        # As a test mode's J or K starts: bit stuffing disabled, and the transmit begins.
+        with self.subTest("no bit stuffing"):
+            transfers = self.exchange(packets={20: [0x00, 0x00, 0x00]}, op_modes={20: 0b10})
+            self.assertEqual(transfers, [([0x84, 0b01010001], 0x00), ([0x40, 0x00, 0x00, 0x00], 0xFF)])

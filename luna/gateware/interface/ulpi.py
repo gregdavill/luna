@@ -948,9 +948,15 @@ class UTMITranslator(Elaboratable):
             self.last_rx_command          .eq(rxevent_decoder.last_rx_command),
 
             # Connect our inputs to our transmit translator.
+            #
+            # A register write goes first: a control signal that changes as a transmit starts (e.g.
+            # op_mode, for a test mode's J or K) must reach the PHY before the transmit does. The
+            # control translator's busy is registered, so we also wait for a write it's starting in
+            # this cycle; otherwise both would start together.
             transmit_translator.ulpi_nxt  .eq(self.ulpi.nxt.i),
             transmit_translator.op_mode   .eq(self.op_mode),
-            transmit_translator.bus_idle  .eq(~control_translator.busy & ~self.ulpi.dir.i & phy_ready),
+            transmit_translator.bus_idle  .eq(~control_translator.busy & ~register_window.write_request &
+                                              ~self.ulpi.dir.i & phy_ready),
             transmit_translator.tx_data   .eq(self.tx_data),
             transmit_translator.tx_valid  .eq(self.tx_valid),
             self.tx_ready                 .eq(transmit_translator.tx_ready),
