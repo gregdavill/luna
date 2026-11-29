@@ -140,9 +140,18 @@ class USB3ControlEndpoint(Elaboratable):
 
 
         # To simplify the request-handler interface, we'll only pass through our Rx stream
-        # when the most recently header packet targets our endpoint number.
+        # when the most recently header packet targets our endpoint number. Registered, the stream
+        # with its verdict and header (a cycle late, together): the receive path in front of us is
+        # deep, and the handlers answer the end of the data (`rx.valid` falling) combinationally,
+        # with handshakes that go on through both multiplexers (125MHz timing).
+        m.d.ss += [
+            request_interface.rx.valid     .eq(0),
+            request_interface.rx_complete  .eq(0),
+            request_interface.rx_invalid   .eq(0),
+            request_interface.rx_header    .eq(interface.rx_header),
+        ]
         with m.If(interface.rx_header.endpoint_number == self._endpoint_number):
-            m.d.comb += [
+            m.d.ss += [
                 request_interface.rx           .tap(interface.rx),
                 request_interface.rx_complete  .eq(interface.rx_complete),
                 request_interface.rx_invalid   .eq(interface.rx_invalid),
@@ -150,8 +159,6 @@ class USB3ControlEndpoint(Elaboratable):
 
         # The remainder of our signals are always hooked up.
         m.d.comb += [
-            request_interface.rx_header    .eq(interface.rx_header),
-
             # Transmit. Note that our transmit direction is always set to OUT; even though we're
             # sending data to the host, per [USB3.2r1: 8.12.2].
             interface.tx                   .stream_eq(request_interface.tx),
@@ -212,15 +219,15 @@ class USB3ControlEndpoint(Elaboratable):
         is_to_us    = (handshakes_in.endpoint_number == self._endpoint_number)
         is_in_token = (handshakes_in.number_of_packets != 0)
 
-        # Pass through any IN tokens as data requests to our request handlers.
-        with m.If(handshakes_in.ack_received & is_to_us & is_in_token):
-            m.d.comb += request_interface.data_requested.eq(1)
+        # Pass through any IN tokens as data requests to our request handlers. Registered, as the
+        # status requests below: they're decoded combinationally from the link layer's header queue,
+        # and the handlers answer them combinationally (125MHz timing).
+        m.d.ss += request_interface.data_requested.eq(handshakes_in.ack_received & is_to_us & is_in_token)
 
 
         #
         # STATUS stage handling.
         #
-        with m.If(handshakes_in.status_received):
-            m.d.comb += request_interface.status_requested.eq(1)
+        m.d.ss += request_interface.status_requested.eq(handshakes_in.status_received)
 
         return m

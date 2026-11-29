@@ -110,11 +110,12 @@ def control_in(setup_words, length):
         for _ in range(10):
             await ctx.tick("ss")
 
-        # Status stage (the handler answers the STATUS TP in the same cycle).
+        # Status stage: the endpoint registers the STATUS TP for the handler, which answers it in
+        # the next cycle.
         ctx.set(iface.handshakes_in.status_received, 1)
-        result["status_nump"] = await wait_ack(ctx, cycles=1)
         await ctx.tick("ss")
         ctx.set(iface.handshakes_in.status_received, 0)
+        result["status_nump"] = await wait_ack(ctx, cycles=1)
 
     sim = Simulator(dut)
     sim.add_clock(8e-9, domain="ss")
