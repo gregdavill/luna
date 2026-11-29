@@ -6,6 +6,8 @@
 """ Header Packet Rx-handling gateware. """
 
 from amaranth                      import *
+from amaranth.lib                 import wiring
+from amaranth.lib.wiring          import In, Out
 
 from usb_protocol.types.superspeed import LinkCommand
 
@@ -16,7 +18,7 @@ from ..physical.coding             import SHP, EPF, stream_matches_symbols
 from ...stream                     import USBRawSuperSpeedStream
 
 
-class RawHeaderPacketReceiver(Elaboratable):
+class RawHeaderPacketReceiver(wiring.Component):
     """ Class that monitors the USB bus for Header Packet, and receives them.
 
     This class performs the validations required at the link layer of the USB specification;
@@ -39,26 +41,23 @@ class RawHeaderPacketReceiver(Elaboratable):
 
     expected_sequence: Signal(3), input
         Indicates the next expected sequence number; used to validate the received packet.
+    bad_sequence: Signal(), output
+        Strobe; indicates that a valid header packet arrived with an unexpected sequence number.
 
     """
 
-    def __init__(self):
+    sink:              In(USBRawSuperSpeedStream.Signature())
 
-        #
-        # I/O port
-        #
-        self.sink              = USBRawSuperSpeedStream()
+    # Header packet output.
+    packet:            Out(HeaderPacket.get_layout())
 
-        # Header packet output.
-        self.packet            = HeaderPacket()
+    # State indications.
+    new_packet:        Out(1)
+    bad_packet:        Out(1)
 
-        # State indications.
-        self.new_packet        = Signal()
-        self.bad_packet        = Signal()
-
-        # Sequence tracking.
-        self.expected_sequence = Signal(3)
-        self.bad_sequence      = Signal()
+    # Sequence tracking.
+    expected_sequence: In(3)
+    bad_sequence:      Out(1)
 
 
     def elaborate(self, platform):
@@ -166,7 +165,7 @@ class RawHeaderPacketReceiver(Elaboratable):
         return m
 
 
-class HeaderPacketReceiver(Elaboratable):
+class HeaderPacketReceiver(wiring.Component):
     """ Receiver-side Header Packet logic.
 
     This module handles all header-packet-reception related logic for the link layer; including
@@ -192,11 +191,19 @@ class HeaderPacketReceiver(Elaboratable):
 
     retry_received: Signal(), input
         Strobe; should be asserted when the transmitter has seen a RETRY handshake.
-    retry_required: Signal(), output
-        Strobe; pulsed to indicate that we should send a RETRY handshake.
+    retry_required: Signal(), input
+        Strobe; should be asserted when the transmitter needs a RETRY handshake (LRTY) sent.
+    lrty_pending: Signal(), output
+        Indicates that an LRTY is waiting to be sent; the transmitter holds header packets meanwhile.
+    recovery_required: Signal(), output
+        Strobe; pulsed when a condition that requires link recovery occurs.
+    link_commands_pending: Signal(), output
+        Indicates that link commands are waiting to be sent.
 
     link_command_sent: Signal(), output
         Strobe; pulses each time a link command is completed.
+    lau_sent: Signal(), output
+        Strobe; pulses when an LAU (sent for :attr:``accept_power_state``) is completed.
     keepalive_required: Signal(), input
         Strobe; when asserted; a keepalive packet will be generated.
     packet_received: Signal(), output
@@ -216,42 +223,40 @@ class HeaderPacketReceiver(Elaboratable):
 
     SEQUENCE_NUMBER_WIDTH = 3
 
+    sink:                    In(USBRawSuperSpeedStream.Signature())
+    source:                  Out(USBRawSuperSpeedStream.Signature())
+
+    # Simple controls.
+    enable:                  In(1)
+    usb_reset:               In(1)
+
+    # Header Packet Queue
+    queue:                   Out(HeaderQueue.Signature())
+
+    # Event signaling.
+    retry_received:          In(1)
+    lrty_pending:            Out(1)
+    retry_required:          In(1)
+    recovery_required:       Out(1)
+
+    # Link commands are waiting; the link layer sends them before its next packet, so that
+    # LGOODs go out in time [USB3.2r1: Table 7-7].
+    link_commands_pending:   Out(1)
+
+    link_command_sent:       Out(1)
+    lau_sent:                Out(1)  # Strobe: an LAU was sent (accept_power_state).
+    keepalive_required:      In(1)
+    packet_received:         Out(1)
+    bad_packet_received:     Out(1)
+
+    accept_power_state:      In(1)
+    reject_power_state:      In(1)
+    acknowledge_power_state: In(1)
+
     def __init__(self, *, buffer_count=4, downstream_facing=False):
         self._buffer_count = buffer_count
         self._is_downstream_facing = downstream_facing
-
-        #
-        # I/O port
-        #
-        self.sink                    = USBRawSuperSpeedStream()
-        self.source                  = USBRawSuperSpeedStream()
-
-        # Simple controls.
-        self.enable                  = Signal()
-        self.usb_reset               = Signal()
-
-        # Header Packet Queue
-        self.queue                   = HeaderQueue()
-
-        # Event signaling.
-        self.retry_received          = Signal()
-        self.lrty_pending            = Signal()
-        self.retry_required          = Signal()
-        self.recovery_required       = Signal()
-
-        # Link commands are waiting; the link layer sends them before its next packet, so that
-        # LGOODs go out in time [USB3.2r1: Table 7-7].
-        self.link_commands_pending   = Signal()
-
-        self.link_command_sent       = Signal()
-        self.lau_sent                = Signal()  # Strobe: an LAU was sent (accept_power_state).
-        self.keepalive_required      = Signal()
-        self.packet_received         = Signal()
-        self.bad_packet_received     = Signal()
-
-        self.accept_power_state      = Signal()
-        self.reject_power_state      = Signal()
-        self.acknowledge_power_state = Signal()
+        super().__init__()
 
 
     def elaborate(self, platform):

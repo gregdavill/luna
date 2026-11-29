@@ -6,6 +6,8 @@
 """ Data Packet Payload (DPP) management gateware. """
 
 from amaranth import *
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from usb_protocol.types import USBDirection
 from usb_protocol.types.superspeed import HeaderPacketType
@@ -42,7 +44,7 @@ class DataHeaderPacket(HeaderPacket):
 
 
 
-class DataPacketReceiver(Elaboratable):
+class DataPacketReceiver(wiring.Component):
     """ Class that monitors the USB bus for data packets, and receives them.
 
     This class has logic redundant with our Header Packet Receiver, to simplify data packet
@@ -80,22 +82,16 @@ class DataPacketReceiver(Elaboratable):
 
     MAX_PACKET_SIZE = 1024
 
-    def __init__(self):
+    sink:        In(USBRawSuperSpeedStream.Signature())
 
-        #
-        # I/O port
-        #
-        self.sink              = USBRawSuperSpeedStream()
+    # Header and data output.
+    header:      Out(DataHeaderPacket.get_layout())
+    new_header:  Out(1)
+    source:      Out(SuperSpeedStreamInterface.Signature())
 
-        # Header and data output.
-        self.header            = DataHeaderPacket()
-        self.new_header        = Signal()
-        self.source            = SuperSpeedStreamInterface()
-
-        # State indications.
-        self.packet_good       = Signal()
-        self.packet_bad        = Signal()
-
+    # State indications.
+    packet_good: Out(1)
+    packet_bad:  Out(1)
 
 
     def elaborate(self, platform):
@@ -322,7 +318,7 @@ class DataPacketReceiver(Elaboratable):
         return m
 
 
-class DataPacketTransmitter(Elaboratable):
+class DataPacketTransmitter(wiring.Component):
     """ Gateware that generates a Data Packet Header, and orchestrates sending it and a payload.
 
     The actual sending is handled by our transmitter gateware.
@@ -347,34 +343,37 @@ class DataPacketTransmitter(Elaboratable):
 
     address: Signal(7), input
         The current address of the USB device.
+    end_of_burst: Signal(), input
+        The End of Burst flag to set in the data header packet.
+
+    idle: Signal(), output
+        Indicates that we're ready to start a new data packet (or ZLP) on the next cycle.
+    header_source: HeaderQueue(), output stream
+        The data header packets to be sent.
+    data_source: SuperSpeedStreamInterface(), output stream
+        The data packet payloads to be sent, following their headers.
     """
 
     MAX_PACKET_SIZE = 1024
 
-    def __init__(self):
+    # Input stream.
+    data_sink:       In(SuperSpeedStreamInterface.Signature())
+    send_zlp:        In(1)
 
-        #
-        # I/O port
-        #
+    # Data parameters.
+    sequence_number: In(5)
+    endpoint_number: In(4)
+    data_length:     In(range(MAX_PACKET_SIZE + 1))
+    address:         In(7)
+    direction:       In(1)
+    end_of_burst:    In(1)
 
-        # Input stream.
-        self.data_sink       = SuperSpeedStreamInterface()
-        self.send_zlp        = Signal()
+    # Status: idle, ready to start a new data packet (or ZLP) on the next cycle.
+    idle:            Out(1)
 
-        # Data parameters.
-        self.sequence_number = Signal(5)
-        self.endpoint_number = Signal(4)
-        self.data_length     = Signal(range(self.MAX_PACKET_SIZE + 1))
-        self.address         = Signal(7)
-        self.direction       = Signal()
-        self.end_of_burst    = Signal()
-
-        # Status: idle, ready to start a new data packet (or ZLP) on the next cycle.
-        self.idle            = Signal()
-
-        # Output streams.
-        self.header_source   = HeaderQueue()
-        self.data_source     = SuperSpeedStreamInterface()
+    # Output streams.
+    header_source:   Out(HeaderQueue.Signature())
+    data_source:     Out(SuperSpeedStreamInterface.Signature())
 
 
     def elaborate(self, platform):

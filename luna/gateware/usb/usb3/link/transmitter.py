@@ -6,6 +6,8 @@
 """ Packet transmission handling gateware. """
 
 from amaranth                      import *
+from amaranth.lib                 import wiring
+from amaranth.lib.wiring          import In, Out
 from usb_protocol.types.superspeed import LinkCommand, HeaderPacketType
 
 from .header                       import HeaderPacket, HeaderQueue
@@ -16,7 +18,7 @@ from ...stream                     import USBRawSuperSpeedStream, SuperSpeedStre
 
 
 
-class RawPacketTransmitter(Elaboratable):
+class RawPacketTransmitter(wiring.Component):
     """ Class that generates and sends header packets; with an optional payload attached.
 
     This class generates the checks required at the link layer of the USB specification;
@@ -45,19 +47,14 @@ class RawPacketTransmitter(Elaboratable):
         be ready to send another packet next cycle.
     """
 
-    def __init__(self):
+    source:    Out(USBRawSuperSpeedStream.Signature())
 
-        #
-        # I/O port.
-        #
-        self.source    = USBRawSuperSpeedStream()
+    # Packet data in.
+    header:    In(HeaderPacket.get_layout())
+    data_sink: In(SuperSpeedStreamInterface.Signature())
 
-        # Packet data in.
-        self.header    = HeaderPacket()
-        self.data_sink = SuperSpeedStreamInterface()
-
-        self.generate  = Signal()
-        self.done      = Signal()
+    generate:  In(1)
+    done:      Out(1)
 
 
     def elaborate(self, platform):
@@ -414,7 +411,7 @@ class RawPacketTransmitter(Elaboratable):
 
 
 
-class PacketTransmitter(Elaboratable):
+class PacketTransmitter(wiring.Component):
     """ Transmitter-side Header Packet logic.
 
     This module handles all header-packet-transmission related logic for the link layer; including
@@ -429,23 +426,44 @@ class PacketTransmitter(Elaboratable):
 
     enable: Signal(), input
         When asserted, this unit will be enabled; and will be allowed to start transmitting.
+    usb_reset: Signal(), input
+        Strobe; can be asserted to indicate that a USB reset has occurred, and sequencing
+        should be restarted.
+    bringup_complete: Signal(), output
+        Indicates that the link has exchanged its initial credits and sequence numbers.
 
     queue: HeaderQueue(), input stream
         Stream of header packets received received from the protocol layer to be transmitted.
+    data_sink: SuperSpeedStreamInterface(), input stream
+        Stream of data packet payloads, following data header packets in :attr:``queue``.
 
+    link_command_received: Signal(), output
+        Strobe; pulsed when a link command is received.
     retry_received: Signal(), output
         Strobe; pulsed high when we receive a link retry request.
     retry_required: Signal(), output
         Strobe; pulsed high when we need to send a retry request.
+    lrty_pending: Signal(), input
+        Indicates that an LRTY is waiting to be sent; header packets are held meanwhile.
 
     lgo_received: Signal(), output
         Strobe; indicates that we've received a request to move to a new power state.
-    lgo_target; Signal(2), output
+    lgo_target: Signal(2), output
         Indicates the power-state associated with a given LGO event; valid when :attr:``lgo_received``
         is asserted.
 
     recovery_required: Signal(), output
         Strobe; pulsed when a condition that requires link recovery occurs.
+    debug_recovery_causes: Signal(3), output
+        Debug: the causes of recovery (LCRD out of sequence, LGOOD out of sequence,
+        PENDING_HP_TIMER timeout).
+    lpma_received: Signal(), output
+        Strobe; indicates that we've received an LPMA.
+
+    credits_available: Signal(range(buffer_count + 1)), output
+        Debug: the number of header packet credits available.
+    packets_to_send: Signal(range(buffer_count + 1)), output
+        Debug: the number of header packets waiting to be sent.
     """
 
     SEQUENCE_NUMBER_WIDTH = 3
@@ -456,38 +474,37 @@ class PacketTransmitter(Elaboratable):
         self._buffer_count    = buffer_count
         self._clock_frequency = ss_clock_frequency
 
-        #
-        # I/O port
-        #
-        self.sink                  = USBRawSuperSpeedStream()
-        self.source                = USBRawSuperSpeedStream()
+        super().__init__({
+            "sink":                  In(USBRawSuperSpeedStream.Signature()),
+            "source":                Out(USBRawSuperSpeedStream.Signature()),
 
-        # Simple controls.
-        self.enable                = Signal()
-        self.usb_reset             = Signal()
-        self.bringup_complete      = Signal()
+            # Simple controls.
+            "enable":                In(1),
+            "usb_reset":             In(1),
+            "bringup_complete":      Out(1),
 
-        # Protocol layer interface.
-        self.queue                 = HeaderQueue()
-        self.data_sink             = SuperSpeedStreamInterface()
+            # Protocol layer interface.
+            "queue":                 In(HeaderQueue.Signature()),
+            "data_sink":             In(SuperSpeedStreamInterface.Signature()),
 
-        # Event interface.
-        self.link_command_received = Signal()
-        self.retry_received        = Signal()
-        self.retry_required        = Signal()
-        self.lrty_pending          = Signal()
-        self.recovery_required     = Signal()
+            # Event interface.
+            "link_command_received": Out(1),
+            "retry_received":        Out(1),
+            "retry_required":        Out(1),
+            "lrty_pending":          In(1),
+            "recovery_required":     Out(1),
 
-        # Debug: recovery causes (LCRD out of sequence, LGOOD out of sequence, PENDING_HP_TIMER timeout).
-        self.debug_recovery_causes = Signal(3)
+            # Debug: recovery causes (LCRD out of sequence, LGOOD out of sequence, PENDING_HP_TIMER timeout).
+            "debug_recovery_causes": Out(3),
 
-        self.lgo_received          = Signal()
-        self.lgo_target            = Signal(2)
-        self.lpma_received         = Signal()
+            "lgo_received":          Out(1),
+            "lgo_target":            Out(2),
+            "lpma_received":         Out(1),
 
-        # Debug information.
-        self.credits_available     = Signal(range(self._buffer_count + 1))
-        self.packets_to_send       = Signal(range(self._buffer_count + 1))
+            # Debug information.
+            "credits_available":     Out(range(self._buffer_count + 1)),
+            "packets_to_send":       Out(range(self._buffer_count + 1)),
+        })
 
 
     def elaborate(self, platform):
