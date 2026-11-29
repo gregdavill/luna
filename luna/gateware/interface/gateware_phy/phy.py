@@ -6,11 +6,13 @@
 import logging
 
 from amaranth         import Signal, Module, Cat, Elaboratable, ClockSignal
+from amaranth.lib        import wiring
+from amaranth.lib.wiring import In, Out
 
 from .receiver      import RxPipeline
 from .transmitter   import TxPipeline
 
-class GatewarePHY(Elaboratable):
+class GatewarePHY(wiring.Component):
     """ Gateware that implements a UTMI-compatible transciever using raw FPGA I/O.
 
     Clock Domains
@@ -93,29 +95,28 @@ class GatewarePHY(Elaboratable):
     def __init__(self, *, io):
         self._io = io
 
-        #
-        # I/O port
-        #
-        self.tx_data     = Signal(8)
-        self.tx_valid    = Signal()
-        self.tx_ready    = Signal()
+        super().__init__({
+            "tx_data":      In(8),
+            "tx_valid":     In(1),
+            "tx_ready":     Out(1),
 
-        self.rx_data     = Signal(8)
-        self.rx_valid    = Signal()
-        self.rx_active   = Signal()
-        self.rx_error    = Signal()
-        self.rx_complete = Signal()
+            "rx_data":      Out(8),
+            "rx_valid":     Out(1),
+            "rx_active":    Out(1),
+            "rx_error":     Out(1),
+            "rx_complete":  Out(1),
 
-        self.line_state  = Signal(2)
-        self.vbus_valid  = Signal()
-        self.session_end = Signal()
+            "line_state":   Out(2),
+            "vbus_valid":   Out(1),
+            "session_end":  Out(1),
 
-        self.xcvr_select = Signal(2)
-        self.term_select = Signal()
-        self.op_mode     = Signal(2)
+            "xcvr_select":  In(2),
+            "term_select":  In(1),
+            "op_mode":      In(2),
 
-        self.dp_pulldown = Signal()
-        self.dm_pulldown = Signal()
+            "dp_pulldown":  In(1),
+            "dm_pulldown":  In(1),
+        })
 
 
     def elaborate(self, platform):
