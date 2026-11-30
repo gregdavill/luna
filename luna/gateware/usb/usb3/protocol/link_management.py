@@ -56,9 +56,9 @@ class LinkManagementPacketHandler(wiring.Component):
 
     Attributes
     -----------
-    header_sink: HeaderQueue(), input stream
+    header_sink: header queue (stream of HeaderPacket), input stream
         Stream that brings up header packets for handling.
-    header_source: HeaderQueue(), output stream
+    header_source: header queue (stream of HeaderPacket), output stream
         Stream that accepts header packets for generation.
 
     link_ready: Signal(), input
@@ -75,8 +75,8 @@ class LinkManagementPacketHandler(wiring.Component):
     def __init__(self):
 
         super().__init__({
-            "header_sink":    In(HeaderQueue.Signature()),
-            "header_source":  Out(HeaderQueue.Signature()),
+            "header_sink":    In(HeaderQueue()),
+            "header_source":  Out(HeaderQueue()),
 
             # Status / control.
             "usb_reset":      In(1),
@@ -108,7 +108,7 @@ class LinkManagementPacketHandler(wiring.Component):
             response = response_type()
             m.d.comb += [
                 header_source.valid    .eq(1),
-                header_source.header   .eq(response.as_value()),
+                header_source.payload  .eq(response.as_value()),
 
                 response.type          .eq(HeaderPacketType.LINK_MANAGEMENT)
             ]
@@ -189,7 +189,7 @@ class LinkManagementPacketHandler(wiring.Component):
 
         # We'll handle all link management packets.
         new_packet = header_sink.valid
-        is_for_us  = header_sink.get_type() == HeaderPacketType.LINK_MANAGEMENT
+        is_for_us  = header_sink.payload.get_type() == HeaderPacketType.LINK_MANAGEMENT
 
         with m.If(new_packet & is_for_us):
 
@@ -198,7 +198,7 @@ class LinkManagementPacketHandler(wiring.Component):
             m.d.comb += header_sink.ready.eq(1)
 
             # We'll handle link management packets based on their subtype.
-            subtype = header_sink.header.dw0[5:9]
+            subtype = header_sink.payload.dw0[5:9]
             with m.Switch(subtype):
 
                 # As an upstream-only Gen1 port, there's not much we need to do with
@@ -209,7 +209,7 @@ class LinkManagementPacketHandler(wiring.Component):
                 # If we receive a PORT_CONFIGURATION request, then our host is assigning
                 # us a configuration.
                 with m.Case(LinkManagementPacketSubtype.PORT_CONFIGURATION):
-                    configuration = PortConfigurationHeaderPacket(header_sink.header.as_value())
+                    configuration = PortConfigurationHeaderPacket(header_sink.payload.as_value())
 
                     # For now, we only support Gen1 / 5Gbps, so we'll accept only links
                     # with that speed selected.

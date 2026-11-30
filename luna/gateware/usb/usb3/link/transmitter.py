@@ -14,7 +14,7 @@ from .header                       import HeaderPacket, HeaderQueue
 from .crc                          import compute_usb_crc5, HeaderPacketCRC, DataPacketPayloadCRC
 from .command                      import LinkCommandDetector
 from ..physical.coding             import SHP, SDP, EPF, END, EDB, get_word_for_symbols
-from ...stream                     import USBRawSuperSpeedStream
+from ...stream                     import USBRawSuperSpeedPayload
 from ....stream                    import stream_eq
 from ....stream.future             import Packet
 
@@ -30,7 +30,7 @@ class RawPacketTransmitter(wiring.Component):
 
     Attributes
     ----------
-    source: USBRawSuperSpeedStream(), output stream
+    source: raw SuperSpeed stream (USBRawSuperSpeedPayload), output stream
         Stream that carries the generated packets.
 
     header: HeaderPacket(), input
@@ -49,7 +49,7 @@ class RawPacketTransmitter(wiring.Component):
         be ready to send another packet next cycle.
     """
 
-    source:    Out(USBRawSuperSpeedStream.Signature())
+    source:    Out(stream.Signature(USBRawSuperSpeedPayload()))
 
     # Packet data in.
     header:    In(HeaderPacket.get_layout())
@@ -73,7 +73,7 @@ class RawPacketTransmitter(wiring.Component):
         # CRC Generators
         #
 
-        # CRC-16, for header packets: fed from the header words only, not `source.data`, which is
+        # CRC-16, for header packets: fed from the header words only, not `source.p.data`, which is
         # every state's output mux (125MHz timing).
         m.submodules.crc16 = crc16 = HeaderPacketCRC()
         crc16_word = Signal(32)
@@ -128,8 +128,8 @@ class RawPacketTransmitter(wiring.Component):
                 header_data, header_ctrl = get_word_for_symbols(SHP, SHP, SHP, EPF)
                 m.d.comb += [
                     source.valid  .eq(1),
-                    source.data   .eq(header_data),
-                    source.ctrl   .eq(header_ctrl),
+                    source.p.data .eq(header_data),
+                    source.p.ctrl .eq(header_ctrl),
                 ]
 
                 # ... and keep driving it until it's accepted.
@@ -146,8 +146,8 @@ class RawPacketTransmitter(wiring.Component):
                     # Drive the bus with the relevant data word...
                     m.d.comb += [
                         source.valid  .eq(1),
-                        source.data   .eq(data_words[n]),
-                        source.ctrl   .eq(0),
+                        source.p.data .eq(data_words[n]),
+                        source.p.ctrl .eq(0),
                         crc16_word    .eq(data_words[n]),
                     ]
 
@@ -163,14 +163,14 @@ class RawPacketTransmitter(wiring.Component):
                 # Compose our data word
                 m.d.comb += [
                     source.valid        .eq(1),
-                    source.data[ 0:16]  .eq(crc16.crc),
-                    source.data[16:19]  .eq(header.sequence_number),
-                    source.data[19:22]  .eq(header.dw3_reserved),
-                    source.data[22:25]  .eq(header.hub_depth),
-                    source.data[25]     .eq(header.delayed),
-                    source.data[26]     .eq(header.deferred),
-                    source.data[27:32]  .eq(compute_usb_crc5(source.data[16:27])),
-                    source.ctrl         .eq(0)
+                    source.p.data[ 0:16]  .eq(crc16.crc),
+                    source.p.data[16:19]  .eq(header.sequence_number),
+                    source.p.data[19:22]  .eq(header.dw3_reserved),
+                    source.p.data[22:25]  .eq(header.hub_depth),
+                    source.p.data[25]   .eq(header.delayed),
+                    source.p.data[26]   .eq(header.deferred),
+                    source.p.data[27:32]  .eq(compute_usb_crc5(source.p.data[16:27])),
+                    source.p.ctrl       .eq(0)
                 ]
 
                 # Once our final header packet word has been sent; decide what to do next.
@@ -199,8 +199,8 @@ class RawPacketTransmitter(wiring.Component):
                 header_data, header_ctrl = get_word_for_symbols(SDP, SDP, SDP, EPF)
                 m.d.comb += [
                     source.valid  .eq(1),
-                    source.data   .eq(header_data),
-                    source.ctrl   .eq(header_ctrl),
+                    source.p.data .eq(header_data),
+                    source.p.ctrl .eq(header_ctrl),
                 ]
 
                 with m.If(source.ready):
@@ -247,7 +247,7 @@ class RawPacketTransmitter(wiring.Component):
                 # We'll always send our last pipelined value; so we can always have a valid "last word"
                 # for our last word handler, which handles special cases like inserting our CRC.
                 m.d.comb += [
-                    source.data         .eq(pipelined_data_word),
+                    source.p.data       .eq(pipelined_data_word),
                     source.valid        .eq(1),
                 ]
 
@@ -274,7 +274,7 @@ class RawPacketTransmitter(wiring.Component):
 
                 # Send the final value captured from our pipeline; which we may modify slightly below.
                 m.d.comb += [
-                    source.data         .eq(pipelined_data_word),
+                    source.p.data       .eq(pipelined_data_word),
                     source.valid        .eq(1),
                 ]
 
@@ -285,15 +285,15 @@ class RawPacketTransmitter(wiring.Component):
 
                     # 3 valid bytes, 1 byte of CRC
                     with m.Case (0b0111):
-                        m.d.comb += source.data[24:32].eq(crc32.crc[0:8])
+                        m.d.comb += source.p.data[24:32].eq(crc32.crc[0:8])
 
                     # 2 valid bytes, 2 bytes of CRC
                     with m.Case (0b0011):
-                        m.d.comb += source.data[16:32].eq(crc32.crc[0:16])
+                        m.d.comb += source.p.data[16:32].eq(crc32.crc[0:16])
 
                     # 1 valid byte, 3 bytes of CRC
                     with m.Case (0b0001):
-                        m.d.comb += source.data[8:32].eq(crc32.crc[0:24])
+                        m.d.comb += source.p.data[8:32].eq(crc32.crc[0:24])
 
 
                 # Once our last data word is accepted, move to sending the (remainder) of the CRC.
@@ -313,30 +313,30 @@ class RawPacketTransmitter(wiring.Component):
                     # Send our full word.
                     with m.Case(0b1111):
                         m.d.comb += [
-                            source.data  .eq(crc32.crc),
-                            source.ctrl  .eq(0)
+                            source.p.data  .eq(crc32.crc),
+                            source.p.ctrl  .eq(0)
                         ]
 
                     # If we had three valid bytes of data last time, we've sent one byte of CRC.
                     # Send the other three, followed by one END framing word.
                     with m.Case(0b0111):
                         m.d.comb += [
-                            source.data  .eq(Cat(crc32.crc[8:32], END.value_const())),
-                            source.ctrl  .eq(0b1000),
+                            source.p.data  .eq(Cat(crc32.crc[8:32], END.value_const())),
+                            source.p.ctrl  .eq(0b1000),
                         ]
 
                     # Same, but for 2B valid and 2B CRC
                     with m.Case(0b0011):
                         m.d.comb += [
-                            source.data  .eq(Cat(crc32.crc[16:32], END.value_const(repeat=2))),
-                            source.ctrl  .eq(0b1100),
+                            source.p.data  .eq(Cat(crc32.crc[16:32], END.value_const(repeat=2))),
+                            source.p.ctrl  .eq(0b1100),
                         ]
 
                     # Same, but for 1B valid and 3B CRC
                     with m.Case(0b0001):
                         m.d.comb += [
-                            source.data  .eq(Cat(crc32.crc[24:32], END.value_const(repeat=3))),
-                            source.ctrl  .eq(0b1110),
+                            source.p.data  .eq(Cat(crc32.crc[24:32], END.value_const(repeat=3))),
+                            source.p.ctrl  .eq(0b1110),
                         ]
 
 
@@ -360,30 +360,30 @@ class RawPacketTransmitter(wiring.Component):
                     # Send our full word.
                     with m.Case(0b1111):
                         m.d.comb += [
-                            source.data         .eq(framing_data),
-                            source.ctrl         .eq(framing_ctrl),
+                            source.p.data       .eq(framing_data),
+                            source.p.ctrl       .eq(framing_ctrl),
                         ]
 
                     # If we had three valid bytes of data last time, we've sent one byte of framing.
                     # Send the other three, followed by zeroes (logical IDL).
                     with m.Case(0b0111):
                         m.d.comb += [
-                            source.data         .eq(framing_data[8:]),
-                            source.ctrl         .eq(framing_ctrl[1:]),
+                            source.p.data       .eq(framing_data[8:]),
+                            source.p.ctrl       .eq(framing_ctrl[1:]),
                         ]
 
                     # Same, but 2B frame and 2B IDL.
                     with m.Case(0b0011):
                         m.d.comb += [
-                            source.data         .eq(framing_data[16:]),
-                            source.ctrl         .eq(framing_ctrl[ 2:]),
+                            source.p.data       .eq(framing_data[16:]),
+                            source.p.ctrl       .eq(framing_ctrl[ 2:]),
                         ]
 
                     # Same, but 1B frame and 3B IDL.
                     with m.Case(0b0001):
                         m.d.comb += [
-                            source.data         .eq(framing_data[24:]),
-                            source.ctrl         .eq(framing_ctrl[ 3:]),
+                            source.p.data       .eq(framing_data[24:]),
+                            source.p.ctrl       .eq(framing_ctrl[ 3:]),
                         ]
 
 
@@ -400,8 +400,8 @@ class RawPacketTransmitter(wiring.Component):
                 framing_data, framing_ctrl = get_word_for_symbols(EDB, EDB, EDB, EPF)
                 m.d.comb += [
                     source.valid  .eq(1),
-                    source.data   .eq(framing_data),
-                    source.ctrl   .eq(framing_ctrl),
+                    source.p.data .eq(framing_data),
+                    source.p.ctrl .eq(framing_ctrl),
                 ]
 
                 # Once our framing is accepted, finish our payload.
@@ -421,9 +421,9 @@ class PacketTransmitter(wiring.Component):
 
     Attributes
     ----------
-    sink: USBRawSuperSpeedStream(), input stream [monitor only]
+    sink: raw SuperSpeed stream (USBRawSuperSpeedPayload), input stream [monitor only]
         Stream that monitors the data received on the physical layer for link commands.
-    source: USBRawSuperSpeedStream(), output stream
+    source: raw SuperSpeed stream (USBRawSuperSpeedPayload), output stream
         Stream that carries our transmissions down to the physical layer.
 
     enable: Signal(), input
@@ -434,7 +434,7 @@ class PacketTransmitter(wiring.Component):
     bringup_complete: Signal(), output
         Indicates that the link has exchanged its initial credits and sequence numbers.
 
-    queue: HeaderQueue(), input stream
+    queue: header queue (stream of HeaderPacket), input stream
         Stream of header packets received received from the protocol layer to be transmitted.
     data_sink: amaranth.lib.stream.Interface, input stream
         Stream of data packet payloads, following data header packets in :attr:``queue``.
@@ -477,8 +477,8 @@ class PacketTransmitter(wiring.Component):
         self._clock_frequency = ss_clock_frequency
 
         super().__init__({
-            "sink":                  In(USBRawSuperSpeedStream.Signature()),
-            "source":                Out(USBRawSuperSpeedStream.Signature()),
+            "sink":                  In(stream.Signature(USBRawSuperSpeedPayload())),
+            "source":                Out(stream.Signature(USBRawSuperSpeedPayload())),
 
             # Simple controls.
             "enable":                In(1),
@@ -486,7 +486,7 @@ class PacketTransmitter(wiring.Component):
             "bringup_complete":      Out(1),
 
             # Protocol layer interface.
-            "queue":                 In(HeaderQueue.Signature()),
+            "queue":                 In(HeaderQueue()),
             "data_sink":             In(stream.Signature(Packet(unsigned(32), mask=4))),
 
             # Event interface.
@@ -608,7 +608,7 @@ class PacketTransmitter(wiring.Component):
             # [USB3.0r1: 7.2.4.1.1]: "A header packet that is re-transmitted shall maintain its
             # originally assigned Header Sequence Number."
             m.d.ss += [
-                buffers[write_pointer]                  .eq(self.queue.header),
+                buffers[write_pointer]                  .eq(self.queue.payload),
                 buffers[write_pointer].sequence_number  .eq(transmit_sequence_number),
                 write_pointer                           .eq(write_pointer + 1),
                 transmit_sequence_number                .eq(transmit_sequence_number + 1)
@@ -622,7 +622,7 @@ class PacketTransmitter(wiring.Component):
         m.d.comb += [
             packet_tx.header     .eq(HeaderPacket(buffers[read_pointer])),
             *stream_eq(packet_tx.data_sink, self.data_sink),
-            self.source          .stream_eq(packet_tx.source)
+            *stream_eq(self.source, packet_tx.source)
         ]
 
 
@@ -689,7 +689,7 @@ class PacketTransmitter(wiring.Component):
         # Core link command receiver.
         m.submodules.lc_detector = lc_detector = LinkCommandDetector()
         m.d.comb += [
-            lc_detector.sink            .tap(self.sink),
+            *stream_eq(lc_detector.sink, self.sink, ready=False),
             self.link_command_received  .eq(lc_detector.new_command)
         ]
 

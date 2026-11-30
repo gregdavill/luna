@@ -43,8 +43,8 @@ class TransactionPacketGeneratorNumPTest(unittest.TestCase):
                 if ctx.get(dut.header_source.valid):
                     break
                 await ctx.tick("ss")
-            result["dw0"] = ctx.get(dut.header_source.header.dw0)
-            result["dw1"] = ctx.get(dut.header_source.header.dw1)
+            result["dw0"] = ctx.get(dut.header_source.payload.dw0)
+            result["dw1"] = ctx.get(dut.header_source.payload.dw1)
             ctx.set(dut.header_source.ready, 1)
             await ctx.tick("ss")
 

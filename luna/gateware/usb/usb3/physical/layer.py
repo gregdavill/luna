@@ -8,12 +8,13 @@
 import logging
 
 from amaranth import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 from amaranth.lib.fifo import AsyncFIFOBuffered
 
 from ....interface.pipe import TXDeemphMode
-from ...stream  import USBRawSuperSpeedStream
+from ...stream  import USBRawSuperSpeedPayload
+from ....stream  import stream_eq
 
 from .lfps       import LFPSTransceiver
 from .scrambling import Scrambler, Descrambler
@@ -29,9 +30,9 @@ class USB3PhysicalLayer(wiring.Component):
 
     Attributes
     ----------
-    sink: USBRawSuperSpeedStream(), input stream
+    sink: raw SuperSpeed stream (USBRawSuperSpeedPayload), input stream
         Data stream accepted from the Link layer; contains raw data to be transmitted.
-    source: USBRawSuperSpeedStream(), output stream
+    source: raw SuperSpeed stream (USBRawSuperSpeedPayload), output stream
         Data stream generated for transit to the Link layer; contains descrambled data accepted from the SerDes.
 
     enable_scrambling: Signal(), input
@@ -45,11 +46,11 @@ class USB3PhysicalLayer(wiring.Component):
 
         # Data streams.
         super().__init__({
-            "sink":                      In(USBRawSuperSpeedStream.Signature()),
-            "source":                    Out(USBRawSuperSpeedStream.Signature()),
+            "sink":                      In(stream.Signature(USBRawSuperSpeedPayload())),
+            "source":                    Out(stream.Signature(USBRawSuperSpeedPayload())),
 
             # Raw source (never descrambled; for reset detection).
-            "raw_source":                Out(USBRawSuperSpeedStream.Signature()),
+            "raw_source":                Out(stream.Signature(USBRawSuperSpeedPayload())),
 
             # Physical link state.
             "ready":                     Out(1),
@@ -158,7 +159,7 @@ class USB3PhysicalLayer(wiring.Component):
 
         # A pipeline register between the link layer and the scrambler (125MHz timing). SKP
         # insertion and electrical idle act on the same words, and are delayed with them.
-        tx_word            = USBRawSuperSpeedStream()
+        tx_word            = stream.Signature(USBRawSuperSpeedPayload()).create()
         tx_electrical_idle = Signal(init=1)
         can_send_skp       = Signal()
         # The scrambling enable is registered too, for both directions; it only changes in training.
@@ -174,8 +175,8 @@ class USB3PhysicalLayer(wiring.Component):
         m.d.ss += [
             enable_scrambling   .eq(self.enable_scrambling & ~self.loopback),
             tx_word.valid       .eq(self.sink.valid | self.loopback),
-            tx_word.data        .eq(Mux(self.loopback, Mux(loop_valid, loop_data, skp_word), self.sink.data)),
-            tx_word.ctrl        .eq(Mux(self.loopback, Mux(loop_valid, loop_ctrl, 0b1111), self.sink.ctrl)),
+            tx_word.p.data      .eq(Mux(self.loopback, Mux(loop_valid, loop_data, skp_word), self.sink.p.data)),
+            tx_word.p.ctrl      .eq(Mux(self.loopback, Mux(loop_valid, loop_ctrl, 0b1111), self.sink.p.ctrl)),
             tx_electrical_idle  .eq(self.tx_electrical_idle),
             can_send_skp        .eq(self.can_send_skp & ~self.loopback),
         ]
@@ -185,14 +186,15 @@ class USB3PhysicalLayer(wiring.Component):
         m.submodules.scrambler = scrambler = Scrambler(initial_value=0xffff)
         m.d.comb += [
             scrambler.enable      .eq(enable_scrambling),
-            scrambler.sink        .stream_eq(tx_word, omit={'valid'}),
+            scrambler.sink.payload .eq(tx_word.payload),
+            tx_word.ready           .eq(scrambler.sink.ready),
             scrambler.sink.valid  .eq(1)
         ]
 
         # Insert Clock Tolerance Compensation SKP ordered sets, where necessary.
         m.submodules.tx_ctc = tx_ctc = CTCSkipInserter()
         m.d.comb += [
-            tx_ctc.sink           .stream_eq(scrambler.source),
+            *stream_eq(tx_ctc.sink, scrambler.source),
             tx_ctc.can_send_skip  .eq(can_send_skp),
             self.skp_pending      .eq(tx_ctc.skip_pending),
 
@@ -203,8 +205,8 @@ class USB3PhysicalLayer(wiring.Component):
         # Convert our Tx stream into PHY connections whenever we're not in electrical idle.
         with m.If(~tx_electrical_idle):
             m.d.comb += [
-                phy.tx_data          .eq(tx_ctc.source.data),
-                phy.tx_datak         .eq(tx_ctc.source.ctrl),
+                phy.tx_data          .eq(tx_ctc.source.p.data),
+                phy.tx_datak         .eq(tx_ctc.source.p.ctrl),
                 tx_ctc.source.ready  .eq(1),
             ]
 
@@ -217,11 +219,11 @@ class USB3PhysicalLayer(wiring.Component):
         if getattr(phy, "RX_SKP_WHOLE_WORDS", False):
             # The PHY removes the link partner's SKPs itself, leaving only whole words of them; drop
             # those, rather than use the general remover (~350 LUTs, and slow at 125MHz).
-            rx_stream = USBRawSuperSpeedStream()
+            rx_stream = stream.Signature(USBRawSuperSpeedPayload()).create()
             skp_word  = (phy.rx_datak == 0b1111) & (phy.rx_data == SKP.value_const().replicate(4))
             m.d.comb += [
-                rx_stream.data   .eq(phy.rx_data),
-                rx_stream.ctrl   .eq(phy.rx_datak),
+                rx_stream.p.data .eq(phy.rx_data),
+                rx_stream.p.ctrl .eq(phy.rx_datak),
                 rx_stream.valid  .eq(~skp_word),
 
                 self.skip_removed         .eq(skp_word),
@@ -231,8 +233,8 @@ class USB3PhysicalLayer(wiring.Component):
             m.submodules.rx_ctc = rx_ctc = CTCSkipRemover()
             m.d.comb += [
                 # Connect our PHY's receive data directly to our CTC hardware.
-                rx_ctc.sink.data   .eq(phy.rx_data),
-                rx_ctc.sink.ctrl   .eq(phy.rx_datak),
+                rx_ctc.sink.p.data .eq(phy.rx_data),
+                rx_ctc.sink.p.ctrl .eq(phy.rx_datak),
                 rx_ctc.sink.valid  .eq(1),
 
                 # Diagnostic output.
@@ -244,15 +246,15 @@ class USB3PhysicalLayer(wiring.Component):
         # Loopback retransmits these symbols, after SKP removal and before alignment.
         m.d.comb += [
             loop_valid  .eq(rx_stream.valid),
-            loop_data   .eq(rx_stream.data),
-            loop_ctrl   .eq(rx_stream.ctrl),
+            loop_data   .eq(rx_stream.p.data),
+            loop_ctrl   .eq(rx_stream.p.ctrl),
         ]
 
         # Word align the data, so it's easily handleable internally.
         m.submodules.aligner = aligner = RxWordAligner()
         m.d.comb += [
-            aligner.sink           .stream_eq(rx_stream),
-            self.raw_source        .tap(aligner.source),
+            *stream_eq(aligner.sink, rx_stream),
+            *stream_eq(self.raw_source, aligner.source, ready=False),
 
             self.alignment_offset  .eq(aligner.alignment_offset)
         ]
@@ -262,20 +264,20 @@ class USB3PhysicalLayer(wiring.Component):
         m.submodules.descrambler = descrambler = Descrambler()
         m.d.comb += [
             descrambler.enable  .eq(enable_scrambling),
-            descrambler.sink    .stream_eq(aligner.source),
+            *stream_eq(descrambler.sink, aligner.source),
         ]
 
         # Finally, as a requirement of strict compliance, we'll ensure we can handle packets
         # that arrive even without correct alignment.
         m.submodules.realigner = realigner = RxPacketAligner()
-        m.d.comb += realigner.sink.stream_eq(descrambler.source)
+        m.d.comb += stream_eq(realigner.sink, descrambler.source)
 
         # ... through a pipeline register to the link layer (125MHz timing). The receive path has
         # no backpressure.
         m.d.ss += [
             self.source.valid  .eq(realigner.source.valid),
-            self.source.data   .eq(realigner.source.data),
-            self.source.ctrl   .eq(realigner.source.ctrl),
+            self.source.p.data .eq(realigner.source.p.data),
+            self.source.p.ctrl .eq(realigner.source.p.ctrl),
         ]
         m.d.comb += realigner.source.ready.eq(1)
 

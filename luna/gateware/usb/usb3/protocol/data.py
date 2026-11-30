@@ -25,14 +25,14 @@ class DataHeaderReceiver(wiring.Component):
 
     Attributes
     -----------
-    header_sink: HeaderQueue(), input stream
+    header_sink: header queue (stream of HeaderPacket), input stream
         Stream that brings up header packets for handling.
     """
 
     def __init__(self):
 
         super().__init__({
-            "header_sink":  In(HeaderQueue.Signature()),
+            "header_sink":  In(HeaderQueue()),
         })
 
 
@@ -45,7 +45,7 @@ class DataHeaderReceiver(wiring.Component):
         #
         # We'll consume all of them here, since we don't have any direct use for their data.
         new_packet = self.header_sink.valid
-        is_for_us  = self.header_sink.get_type() == HeaderPacketType.DATA
+        is_for_us  = self.header_sink.payload.get_type() == HeaderPacketType.DATA
         with m.If(new_packet & is_for_us):
             m.d.comb += self.header_sink.ready.eq(1)
 

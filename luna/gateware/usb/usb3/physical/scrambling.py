@@ -12,11 +12,11 @@ import operator
 import functools
 
 from amaranth import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from .coding   import COM, stream_word_matches_symbol
-from ...stream import USBRawSuperSpeedStream
+from ...stream import USBRawSuperSpeedPayload
 
 
 #
@@ -145,9 +145,9 @@ class Scrambler(wiring.Component):
         Strobe; when high, resets the scrambler to the start of its sequence.
     enable: Signal(), input
         When high, data scrambling is enabled. When low, data is passed through without scrambling.
-    sink: USBRawSuperSpeedStream(), input stream
+    sink: raw SuperSpeed stream (USBRawSuperSpeedPayload), input stream
         The stream containing data to be scrambled.
-    sink: USBRawSuperSpeedStream(), output stream
+    source: raw SuperSpeed stream (USBRawSuperSpeedPayload), output stream
         The stream containing data the scrambled output.
 
     Parameters
@@ -163,8 +163,8 @@ class Scrambler(wiring.Component):
             "enable":     In(1),
             "hold":       In(1),
 
-            "sink":       In(USBRawSuperSpeedStream.Signature()),
-            "source":     Out(USBRawSuperSpeedStream.Signature()),
+            "sink":       In(stream.Signature(USBRawSuperSpeedPayload())),
+            "source":     Out(stream.Signature(USBRawSuperSpeedPayload())),
 
             # Debug signaling.
             "lfsr_state": Out(32),
@@ -189,7 +189,7 @@ class Scrambler(wiring.Component):
 
         # Pass through non-scrambled signals directly.
         m.d.comb += [
-            source.ctrl   .eq(sink.ctrl),
+            source.p.ctrl .eq(sink.p.ctrl),
             source.valid  .eq(sink.valid),
             sink.ready    .eq(source.ready)
         ]
@@ -199,13 +199,13 @@ class Scrambler(wiring.Component):
         # with the relevant data word XOR'd with our LFSR value. Note that control words are -never-
         # scrambled, per [USB3.2: Appendix B]
         for i in range(4):
-            is_data_code = ~sink.ctrl[i]
+            is_data_code = ~sink.p.ctrl[i]
             lfsr_word    = lfsr.value.word_select(i, 8)
 
             with m.If(self.enable & is_data_code):
-                m.d.comb += source.data.word_select(i, 8).eq(sink.data.word_select(i, 8) ^ lfsr_word)
+                m.d.comb += source.p.data.word_select(i, 8).eq(sink.p.data.word_select(i, 8) ^ lfsr_word)
             with m.Else():
-                m.d.comb += source.data.word_select(i, 8).eq(sink.data.word_select(i, 8))
+                m.d.comb += source.p.data.word_select(i, 8).eq(sink.p.data.word_select(i, 8))
 
 
         # Connect up our debug outputs.
@@ -228,9 +228,9 @@ class Descrambler(Scrambler):
     ----------
     enable: Signal(), input
         When high, data scrambling is enabled. When low, data is passed through without scrambling.
-    sink: USBRawSuperSpeedStream(), input stream
+    sink: raw SuperSpeed stream (USBRawSuperSpeedPayload), input stream
         The stream containing data to be descrambled.
-    source: USBRawSuperSpeedStream(), output stream
+    source: raw SuperSpeed stream (USBRawSuperSpeedPayload), output stream
         The stream containing data the descrambled output.
 
     Parameters

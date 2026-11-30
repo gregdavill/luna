@@ -16,7 +16,7 @@ from .crc              import HeaderPacketCRC, DataPacketPayloadCRC, compute_usb
 from .header           import HeaderPacket, HeaderQueue
 
 from ..physical.coding import SHP, SDP, EPF, stream_matches_symbols
-from ...stream         import USBRawSuperSpeedStream
+from ...stream         import USBRawSuperSpeedPayload
 from ....stream        import stream_eq
 from ....stream.future import Packet
 
@@ -64,7 +64,7 @@ class DataPacketReceiver(wiring.Component):
 
     Attributes
     ----------
-    sink: USBRawSuperSpeedStream(), input (monitor only)
+    sink: raw SuperSpeed stream (USBRawSuperSpeedPayload), input (monitor only)
         Stream that the USB data to be monitored.
 
     header: HeaderPacket(), output
@@ -85,7 +85,7 @@ class DataPacketReceiver(wiring.Component):
 
     MAX_PACKET_SIZE = 1024
 
-    sink:        In(USBRawSuperSpeedStream.Signature())
+    sink:        In(stream.Signature(USBRawSuperSpeedPayload()))
 
     # Header and data output.
     header:      Out(DataHeaderPacket.get_layout())
@@ -125,18 +125,18 @@ class DataPacketReceiver(wiring.Component):
         # is not evenly divisible into words (e.g. a 3-byte data packet). In these cases, we'll need
         # this previous word for CRC validation, since the final CRC will be partially contained in the
         # last data word.
-        previous_word  = Signal.like(self.sink.data)
-        previous_valid = Signal.like(self.sink.ctrl)
+        previous_word  = Signal.like(self.sink.p.data)
+        previous_valid = Signal.like(self.sink.p.ctrl)
 
 
         #
         # CRC Generators
         #
         m.submodules.crc16 = crc16 = HeaderPacketCRC()
-        m.d.comb += crc16.data_input.eq(sink.data),
+        m.d.comb += crc16.data_input.eq(sink.p.data),
 
         m.submodules.crc32 = crc32 = DataPacketPayloadCRC()
-        m.d.comb += crc32.data_input.eq(sink.data),
+        m.d.comb += crc32.data_input.eq(sink.p.data),
 
         # `new_header` is a strobe.
         m.d.ss += self.new_header.eq(0)
@@ -167,13 +167,13 @@ class DataPacketReceiver(wiring.Component):
 
                     with m.If(sink.valid):
                         m.d.comb += crc16.advance_crc.eq(1)
-                        m.d.ss += header[f'dw{n}'].eq(sink.data)
+                        m.d.ss += header[f'dw{n}'].eq(sink.p.data)
                         m.next = f"RECEIVE_DW{n+1}"
 
                         # Extra check for our first packet; we'll make sure this of -data- type;
                         # and bail out, otherwise.
                         if n == 0:
-                            with m.If(sink.data[0:5] != HeaderPacketType.DATA):
+                            with m.If(sink.p.data[0:5] != HeaderPacketType.DATA):
                                 m.next = "WAIT_FOR_HPSTART"
 
 
@@ -184,16 +184,16 @@ class DataPacketReceiver(wiring.Component):
                 with m.If(sink.valid):
                     m.d.ss += [
                         # Collect the fields from the DW...
-                        header.crc16            .eq(sink.data[ 0:16]),
-                        header.sequence_number  .eq(sink.data[16:19]),
-                        header.dw3_reserved     .eq(sink.data[19:22]),
-                        header.hub_depth        .eq(sink.data[22:25]),
-                        header.delayed          .eq(sink.data[25]),
-                        header.deferred         .eq(sink.data[26]),
-                        header.crc5             .eq(sink.data[27:32]),
+                        header.crc16            .eq(sink.p.data[ 0:16]),
+                        header.sequence_number  .eq(sink.p.data[16:19]),
+                        header.dw3_reserved     .eq(sink.p.data[19:22]),
+                        header.hub_depth        .eq(sink.p.data[22:25]),
+                        header.delayed          .eq(sink.p.data[25]),
+                        header.deferred         .eq(sink.p.data[26]),
+                        header.crc5             .eq(sink.p.data[27:32]),
 
                         # ... and pipeline a CRC of the to the link control word.
-                        expected_crc5           .eq(compute_usb_crc5(sink.data[16:27]))
+                        expected_crc5           .eq(compute_usb_crc5(sink.p.data[16:27]))
                     ]
 
                     m.next = "CHECK_HEADER"
@@ -240,7 +240,7 @@ class DataPacketReceiver(wiring.Component):
             with m.State("RECEIVE_PAYLOAD"):
                 m.d.comb += [
                     # Pass through most our data directly.
-                    source.p.data       .eq(sink.data),
+                    source.p.data     .eq(sink.p.data),
 
                     # Manage each of our byte-valid bits directly.
                     source.p.mask[0]    .eq((data_bytes_remaining > 0) & sink.valid),
@@ -266,7 +266,7 @@ class DataPacketReceiver(wiring.Component):
                     # Note that we'll only check for validity in positions we consider to have
                     # valid data; as we always expect our data packet payload to be followed by
                     # and "end of packet" set of control codes.
-                    with m.If((sink.ctrl & source.p.mask) != 0):
+                    with m.If((sink.p.ctrl & source.p.mask) != 0):
                         m.d.comb += self.packet_bad.eq(1)
                         m.next = "WAIT_FOR_HPSTART"
 
@@ -290,7 +290,7 @@ class DataPacketReceiver(wiring.Component):
             # CHECK_CRC32 -- we've received the end of our packet; and we're ready to decide if the
             # packet is good or not. We'll check its CRC, and strobe either packet_good or packet_bad.
             with m.State("CHECK_CRC32"):
-                data_to_check = Signal.like(sink.data)
+                data_to_check = Signal.like(sink.p.data)
 
                 # Depending on how many bytes were present in our data packet, our CRC may be partially
                 # contained in the previous word. For example, if we have a 3-byte or 7-byte data packet,
@@ -300,20 +300,20 @@ class DataPacketReceiver(wiring.Component):
                     # If our data packet was word aligned, all of our CRC bytes are currently present.
                     # We'll use our current word directly.
                     with m.Case(0b1111):
-                        m.d.comb += data_to_check.eq(sink.data)
+                        m.d.comb += data_to_check.eq(sink.p.data)
 
                     # If we had three valid bytes of data last time, one byte of our CRC was in the previous
                     # word. We'll grab it, and stick it onto the three bytes we're seeing.
                     with m.Case(0b0111):
-                        m.d.comb += data_to_check.eq(Cat(previous_word[24:32], sink.data[0:24]))
+                        m.d.comb += data_to_check.eq(Cat(previous_word[24:32], sink.p.data[0:24]))
 
                     # Same, but for 2B in the previous word and 2B in the current.
                     with m.Case(0b0011):
-                        m.d.comb += data_to_check.eq(Cat(previous_word[16:32], sink.data[0:16]))
+                        m.d.comb += data_to_check.eq(Cat(previous_word[16:32], sink.p.data[0:16]))
 
                     # Same, but for 3B in the previous word and 1B in the current.
                     with m.Case(0b0001):
-                        m.d.comb += data_to_check.eq(Cat(previous_word[8:32], sink.data[0:8]))
+                        m.d.comb += data_to_check.eq(Cat(previous_word[8:32], sink.p.data[0:8]))
 
                 # Check our CRC based on the word we've extracted, and strobe either ``packet_good``
                 # or ``packet_bad``, depending on its validity.
@@ -359,7 +359,7 @@ class DataPacketTransmitter(wiring.Component):
 
     idle: Signal(), output
         Indicates that we're ready to start a new data packet (or ZLP) on the next cycle.
-    header_source: HeaderQueue(), output stream
+    header_source: header queue (stream of HeaderPacket), output stream
         The data header packets to be sent.
     data_source: amaranth.lib.stream.Interface, output stream
         The data packet payloads to be sent, following their headers.
@@ -383,7 +383,7 @@ class DataPacketTransmitter(wiring.Component):
     idle:            Out(1)
 
     # Output streams.
-    header_source:   Out(HeaderQueue.Signature())
+    header_source:   Out(HeaderQueue())
     data_source:     Out(stream.Signature(Packet(unsigned(32), mask=4)))
 
 
@@ -450,7 +450,7 @@ class DataPacketTransmitter(wiring.Component):
             with m.State("SEND_HEADER"):
                 header = DataHeaderPacket()
                 m.d.comb += [
-                    header_source.header    .eq(header.as_value()),
+                    header_source.payload   .eq(header.as_value()),
                     header_source.valid     .eq(1),
 
                     # We're sending a data packet from up to the host.
@@ -484,7 +484,7 @@ class DataPacketTransmitter(wiring.Component):
             with m.State("SEND_ZLP"):
                 header = DataHeaderPacket()
                 m.d.comb += [
-                    header_source.header    .eq(header.as_value()),
+                    header_source.payload   .eq(header.as_value()),
                     header_source.valid     .eq(1),
 
                     # We're sending a data packet from up to the host.

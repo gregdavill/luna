@@ -18,8 +18,8 @@ class DataPacketReceiverTest(LunaSSGatewareTestCase):
 
         # Provide each word of our data to our receiver...
         for data, ctrl in tuples:
-            yield self.dut.sink.data.eq(data)
-            yield self.dut.sink.ctrl.eq(ctrl)
+            yield self.dut.sink.p.data.eq(data)
+            yield self.dut.sink.p.ctrl.eq(ctrl)
             yield
 
 

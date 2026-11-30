@@ -10,11 +10,11 @@
 from collections import namedtuple
 
 from amaranth import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from ..physical.coding import NamedSymbol, D, K, COM, IDL
-from ...stream         import USBRawSuperSpeedStream
+from ...stream         import USBRawSuperSpeedPayload
 
 Pattern = namedtuple(
     'Pattern',
@@ -41,7 +41,7 @@ class CompliancePatternEmitter(wiring.Component):
     def __init__(self):
 
         super().__init__({
-            "source":              Out(USBRawSuperSpeedStream.Signature()),
+            "source":              Out(stream.Signature(USBRawSuperSpeedPayload())),
 
             "enable":              In(1),
             "enable_scrambling":   Out(1),
@@ -69,8 +69,8 @@ class CompliancePatternEmitter(wiring.Component):
                     with m.If(self.enable):
                         m.d.comb += [
                             self.source.valid     .eq(1),
-                            self.source.data      .eq(C(pattern.value, 8).replicate(4)),
-                            self.source.ctrl      .eq(C(pattern.ctrl,  1).replicate(4)),
+                            self.source.p.data    .eq(C(pattern.value, 8).replicate(4)),
+                            self.source.p.ctrl    .eq(C(pattern.ctrl,  1).replicate(4)),
                             self.enable_scrambling.eq(pattern.scrambling),
                             self.send_lfps_polling.eq(pattern.lfps),
                             self.disable_deemph   .eq(not pattern.deemphasis),

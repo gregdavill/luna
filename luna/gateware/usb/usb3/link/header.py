@@ -11,7 +11,7 @@ import functools
 from enum import IntEnum
 
 from amaranth           import *
-from amaranth.lib       import data, wiring
+from amaranth.lib       import data, stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from ....stream.arbiter import StreamArbiter
@@ -100,74 +100,13 @@ class HeaderPacket(data.View):
 
 
 
-class HeaderQueue(wiring.PureInterface):
-    """ Interface carrying header packets, with stream-link control signals.
+def HeaderQueue(header_type=HeaderPacket):
+    """ Returns the signature of a header queue: a stream of header packets, of the given type.
 
-    Directions are given from the producer's point of view.
-
-    Attributes
-    ----------
-    valid: Signal(), producer to consumer
-        Indicates that the data in :attr:``header`` is valid and ready to be consumed.
-    header: HeaderPacket(), producer to consumer
-        Contains a full set of header packet data.
-    ready: Signal(), consumer to producer
-        Strobed by the consumer to indicate that it has accepted the given header.
-
-    Parameters
-    ----------
-    header_type: HeaderPacket subclass
-        The type of header packet carried; :attr:``header`` is a view of that type.
+    Directions are given from the producer's point of view. The payload is a view of the header
+    packet type (so, e.g., ``queue.payload.get_type()`` gives the type of the packet offered).
     """
-
-    class Signature(wiring.Signature):
-        """ Signature of a :class:`HeaderQueue`, from the producer's point of view. """
-
-        def __init__(self, *, header_type=HeaderPacket):
-            self._header_type = header_type
-            super().__init__({
-                "valid":  Out(1),
-                "header": Out(header_type.get_layout()),
-                "ready":  In(1),
-            })
-
-        @property
-        def header_type(self):
-            return self._header_type
-
-        def __eq__(self, other):
-            return type(other) is type(self) and other.members == self.members
-
-        def create(self, *, path=None, src_loc_at=0):
-            return HeaderQueue(signature=self, path=path, src_loc_at=1 + src_loc_at)
-
-        def __repr__(self):
-            return f"HeaderQueue.Signature(header_type={self._header_type.__qualname__})"
-
-
-    def __init__(self, *, header_type=HeaderPacket, signature=None, path=None, src_loc_at=0):
-        if signature is None:
-            signature = self.Signature(header_type=header_type)
-        super().__init__(signature, path=path, src_loc_at=1 + src_loc_at)
-
-
-    def get_type(self):
-        """ Returns the selection of bits in the current header's that encode the packet type. """
-        return self.header.get_type()
-
-
-    def header_eq(self, other):
-        """ Connects a producer (self) up to a consumer. """
-        return [
-            self.valid   .eq(other.valid),
-            self.header  .eq(other.header),
-            other.ready  .eq(self.ready)
-        ]
-
-
-    def stream_eq(self, other):
-        """ Alias for ``header_eq`` that ensures we share a stream interface. """
-        return self.header_eq(other)
+    return stream.Signature(header_type.get_layout())
 
 
 
@@ -178,16 +117,16 @@ class HeaderQueueArbiter(StreamArbiter):
 
     Attributes
     ----------
-    source: HeaderQueue(), output queue
+    source: amaranth.lib.stream.Interface, output queue
         A single header queue that carries data from all producer queues.
     """
 
     def __init__(self):
-        super().__init__(stream_type=HeaderQueue, domain="ss")
+        super().__init__(HeaderQueue(), domain="ss")
 
 
-    def add_producer(self, interface: HeaderQueue):
-        """ Adds a HeaderQueue interface that will add packets into this mux. """
+    def add_producer(self, interface):
+        """ Adds a header queue that will add packets into this mux. """
         self.add_stream(interface)
 
 
@@ -202,7 +141,7 @@ class HeaderQueueDemultiplexer(wiring.Component):
 
     Attributes
     ----------
-    sink: HeaderQueue(), input queue
+    sink: amaranth.lib.stream.Interface, input queue
         The single header queue to be distributed to all of our consumers.
     """
 
@@ -210,12 +149,12 @@ class HeaderQueueDemultiplexer(wiring.Component):
         self._consumers = []
 
         super().__init__({
-            "sink":  In(HeaderQueue.Signature()),
+            "sink":  In(HeaderQueue()),
         })
 
 
-    def add_consumer(self, interface: HeaderQueue):
-        """ Adds a HeaderQueue interface that will consume packets from this mux. """
+    def add_consumer(self, interface):
+        """ Adds a header queue that will consume packets from this mux. """
         self._consumers.append(interface)
 
 
@@ -226,7 +165,7 @@ class HeaderQueueDemultiplexer(wiring.Component):
         for consumer in self._consumers:
             m.d.comb += [
                 consumer.valid   .eq(self.sink.valid),
-                consumer.header  .eq(self.sink.header),
+                consumer.payload .eq(self.sink.payload),
             ]
 
         # OR together all of the ``ready`` signals to produce our multiplex'd ready.

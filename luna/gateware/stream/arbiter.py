@@ -9,31 +9,32 @@
 from amaranth       import *
 from amaranth.lib        import wiring
 from amaranth.lib.wiring import In, Out
-from .              import StreamInterface
+from .              import stream_eq
 
 
 class StreamMultiplexer(wiring.Component):
-    """ Gateware that merges a collection of StreamInterfaces into a single interface.
+    """ Gateware that merges a collection of streams into a single stream.
 
     This variant performs no scheduling. Assumes that only one stream will be communicating at once.
 
     Attributes
     ----------
-    output: StreamInterface(), output stream
+    output: amaranth.lib.stream.Interface, output stream
         Our output interface; has all of the active busses merged together.
+
+    Parameters
+    ----------
+    signature: amaranth.lib.stream.Signature
+        The signature of the streams we'll be multiplexing (and thus of our output).
     """
 
-    def __init__(self, stream_type=StreamInterface):
-        """
-        Parameters:
-            stream_type   -- The type of stream we'll be multiplexing. Must be a subclass of StreamInterface.
-        """
+    def __init__(self, signature):
 
         # Collection that stores each of the interfaces added to this bus.
         self._inputs = []
 
         super().__init__({
-            "output":  Out((stream_type()).signature),
+            "output":  Out(signature),
         })
 
 
@@ -57,7 +58,7 @@ class StreamMultiplexer(wiring.Component):
 
             # If the given interface is asserted, drive our output with its signals.
             with conditional(interface.valid):
-                m.d.comb += interface.attach(self.output)
+                m.d.comb += stream_eq(self.output, interface)
 
             # After our first iteration, use Elif instead of If.
             conditional = m.Elif
@@ -68,7 +69,7 @@ class StreamMultiplexer(wiring.Component):
 
 
 class StreamArbiter(wiring.Component):
-    """ Gateware that merges a collection of StreamInterfaces into a single interface.
+    """ Gateware that merges a collection of streams into a single stream.
 
     This variant uses a simple priority scheduler; and will use a standard valid/ready handshake
     to schedule a single stream to communicate at a time. Bursts of ``valid`` will never be interrupted,
@@ -77,7 +78,7 @@ class StreamArbiter(wiring.Component):
 
     Attributes
     ----------
-    source: StreamInterface(), output stream
+    source: amaranth.lib.stream.Interface, output stream
         Our output interface; has all of the active busses merged together.
 
     idle: Signal(), output
@@ -87,13 +88,13 @@ class StreamArbiter(wiring.Component):
 
     Parameters
     ----------
-    stream_type: subclass of StreamInterface
-        If provided, sets the type of stream we'll be multiplexing (and thus our output type).
+    signature: amaranth.lib.stream.Signature
+        The signature of the streams we'll be arbitrating between (and thus of our output).
     domain: str
         The name of the domain in which this arbiter should operate. Defaults to "sync".
     """
 
-    def __init__(self, *, stream_type=StreamInterface, domain="sync"):
+    def __init__(self, signature, *, domain="sync"):
         self._domain = domain
 
         # Collection that stores each of the interfaces added to this bus (and their holds).
@@ -102,7 +103,7 @@ class StreamArbiter(wiring.Component):
         self._pausables = []
 
         super().__init__({
-            "source":  Out((stream_type()).signature),
+            "source":  Out(signature),
             "idle":    Out(1),
             "pause":   In(1),
         })
@@ -113,7 +114,7 @@ class StreamArbiter(wiring.Component):
 
         Parameters
         ----------
-        stream: StreamInterface subclass
+        stream: amaranth.lib.stream.Interface
             The stream to be added. Streams added first will have higher priority.
         hold: Value, optional
             While asserted, this stream doesn't start a new burst, as ``pause`` but for this stream
@@ -138,7 +139,7 @@ class StreamArbiter(wiring.Component):
         # A burst continues while `valid` stays high; a new burst waits while paused, or while its
         # stream is held.
         in_burst = Signal()
-        m.d.sync += in_burst.eq(active_stream.valid.any())
+        m.d.sync += in_burst.eq(active_stream.valid)
         blocked = []
         for index, (hold, pausable) in enumerate(zip(self._holds, self._pausables)):
             stream_blocked = Signal(name=f"blocked_{index}")
@@ -161,7 +162,7 @@ class StreamArbiter(wiring.Component):
                     with m.If(blocked[index]):
                         m.d.comb += stream.ready.eq(0)
                     with m.Else():
-                        m.d.comb += active_stream.stream_eq(stream)
+                        m.d.comb += stream_eq(active_stream, stream)
 
 
         #

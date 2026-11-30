@@ -18,7 +18,7 @@ class TimestampPacketReceiver(wiring.Component):
 
     Attributes
     ----------
-    header_sink: HeaderQueue(), input stream
+    header_sink: header queue (stream of HeaderPacket), input stream
         Input stream carrying header packets from the link layer.
 
     bus_interval_counter: Signal(14), output
@@ -30,7 +30,7 @@ class TimestampPacketReceiver(wiring.Component):
     def __init__(self):
 
         super().__init__({
-            "header_sink":           In(HeaderQueue.Signature()),
+            "header_sink":           In(HeaderQueue()),
 
             "update_received":       Out(1),
             "bus_interval_counter":  Out(14),
@@ -43,12 +43,12 @@ class TimestampPacketReceiver(wiring.Component):
 
         # Accept any Isochronous Timestamp Packet...
         new_packet = self.header_sink.valid
-        is_for_us  = self.header_sink.get_type() == HeaderPacketType.ISOCHRONOUS_TIMESTAMP
+        is_for_us  = self.header_sink.payload.get_type() == HeaderPacketType.ISOCHRONOUS_TIMESTAMP
         with m.If(new_packet & is_for_us):
             m.d.comb += self.header_sink.ready.eq(1)
 
             # ... and extract its fields.
-            packet = self.header_sink.header
+            packet = self.header_sink.payload
             m.d.ss += [
                 self.update_received       .eq(1),
                 self.bus_interval_counter  .eq(packet.dw0[ 5:19]),

@@ -9,11 +9,11 @@
 """ Code for USB3 physical-layer encoding. """
 
 from amaranth import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from .coding   import COM, SHP, SLC, EPF, get_word_for_symbols
-from ...stream import USBRawSuperSpeedStream
+from ...stream import USBRawSuperSpeedPayload
 
 
 class RxWordAligner(wiring.Component):
@@ -28,8 +28,8 @@ class RxWordAligner(wiring.Component):
 
         # Inputs and outputs.
         super().__init__({
-            "sink":              In(USBRawSuperSpeedStream.Signature()),
-            "source":            Out(USBRawSuperSpeedStream.Signature()),
+            "sink":              In(stream.Signature(USBRawSuperSpeedPayload())),
+            "source":            Out(stream.Signature(USBRawSuperSpeedPayload())),
 
             # Debug signals
             "alignment_offset":  Out(range(4)),
@@ -54,12 +54,12 @@ class RxWordAligner(wiring.Component):
         m.d.comb += self.sink.ready.eq(1)
 
         # Values from previous cycles.
-        previous_data = Signal.like(self.sink.data)
-        previous_ctrl = Signal.like(self.sink.ctrl)
+        previous_data = Signal.like(self.sink.p.data)
+        previous_ctrl = Signal.like(self.sink.p.ctrl)
         with m.If(self.sink.valid):
             m.d.ss += [
-                previous_data  .eq(self.sink.data),
-                previous_ctrl  .eq(self.sink.ctrl),
+                previous_data  .eq(self.sink.p.data),
+                previous_ctrl  .eq(self.sink.p.ctrl),
             ]
 
         # Alignment register: stores how many words the data must be shifted by in order to
@@ -71,8 +71,8 @@ class RxWordAligner(wiring.Component):
         #
         # To align our data, we'll create a conglomeration of two consecutive words;
         # and then select the chunk between those words that has the alignment correct.
-        data = Cat(previous_data, self.sink.data)
-        ctrl = Cat(previous_ctrl, self.sink.ctrl)
+        data = Cat(previous_data, self.sink.p.data)
+        ctrl = Cat(previous_ctrl, self.sink.p.ctrl)
 
         # Create two multiplexers that allow us to select from each of our four possible alignments.
         shifted_data_slices = Array(data[8*i:] for i in range(4))
@@ -110,16 +110,16 @@ class RxWordAligner(wiring.Component):
 
         with m.If(changing_shift):
             m.d.ss += [
-                self.source.data       .eq(shifted_data_slices[new_shift]),
-                self.source.ctrl       .eq(shifted_ctrl_slices[new_shift]),
+                self.source.p.data     .eq(shifted_data_slices[new_shift]),
+                self.source.p.ctrl     .eq(shifted_ctrl_slices[new_shift]),
                 self.source.valid      .eq(self.sink.valid),
 
                 self.alignment_offset  .eq(new_shift),
             ]
         with m.Else():
             m.d.ss += [
-                self.source.data       .eq(shifted_data_slices[shift_to_apply]),
-                self.source.ctrl       .eq(shifted_ctrl_slices[shift_to_apply]),
+                self.source.p.data     .eq(shifted_data_slices[shift_to_apply]),
+                self.source.p.ctrl     .eq(shifted_ctrl_slices[shift_to_apply]),
                 self.source.valid      .eq(self.sink.valid),
 
                 self.alignment_offset  .eq(shift_to_apply),

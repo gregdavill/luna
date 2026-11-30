@@ -18,11 +18,12 @@ It's up to us to insert and remove additional ordered sets.
 """
 
 from amaranth import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from .coding import SKP, stream_word_matches_symbol
-from ...stream import USBRawSuperSpeedStream
+from ...stream import USBRawSuperSpeedPayload
+from ....stream import stream_eq
 
 class CTCSkipRemover(wiring.Component):
     """ Clock Tolerance Compensation (CTC) receive buffer gateware.
@@ -43,9 +44,9 @@ class CTCSkipRemover(wiring.Component):
 
     Attributes
     ----------
-    sink: USBRawSuperSpeedStream(), input stream
+    sink: raw SuperSpeed stream (USBRawSuperSpeedPayload), input stream
         The stream from which SKP ordered sets should be removed.
-    source: USBRawSuperSpeedStream(), output stream
+    source: raw SuperSpeed stream (USBRawSuperSpeedPayload), output stream
         The relevant stream with SKP ordered sets removed. Note that past this point,
         ``stream.valid`` can and will sometimes be false.
 
@@ -56,8 +57,8 @@ class CTCSkipRemover(wiring.Component):
     def __init__(self):
 
         super().__init__({
-            "sink":            In(USBRawSuperSpeedStream.Signature()),
-            "source":          Out(USBRawSuperSpeedStream.Signature()),
+            "sink":            In(stream.Signature(USBRawSuperSpeedPayload())),
+            "source":          Out(stream.Signature(USBRawSuperSpeedPayload())),
 
             "skip_removed":    Out(1),
             "bytes_in_buffer": Out(range(4 + 1)),    # (Of the sink's 4 words.)
@@ -70,7 +71,7 @@ class CTCSkipRemover(wiring.Component):
         sink   = self.sink
         source = self.source
 
-        bytes_in_stream = len(sink.ctrl)
+        bytes_in_stream = len(sink.p.ctrl)
 
         #
         # Find SKP symbols
@@ -91,8 +92,8 @@ class CTCSkipRemover(wiring.Component):
         #
 
         # We'll first extract the data and control bits for every position that doesn't contain a SKP.
-        valid_data        = Signal.like(sink.data)
-        valid_ctrl        = Signal.like(sink.ctrl)
+        valid_data        = Signal.like(sink.p.data)
+        valid_ctrl        = Signal.like(sink.p.ctrl)
         valid_byte_count  = Signal(range(0, bytes_in_stream + 1))
 
         # We have a SKIP location for each byte; and each locations has two possible values
@@ -117,8 +118,8 @@ class CTCSkipRemover(wiring.Component):
                         # If this case would have a valid byte at the given position, grab it.
                         position_mask = 1 << position
                         if (position_mask & skip_mask) == 0:
-                            data_signal_at_position = sink.data.word_select(position, 8)
-                            ctrl_signal_at_position = sink.ctrl[position]
+                            data_signal_at_position = sink.p.data.word_select(position, 8)
+                            ctrl_signal_at_position = sink.p.ctrl[position]
                             data_fragments.append(data_signal_at_position)
                             ctrl_fragments.append(ctrl_signal_at_position)
 
@@ -204,8 +205,8 @@ class CTCSkipRemover(wiring.Component):
                     # Grab the relevant word from the end of the buffer.
                     word_position = 8 - i
                     m.d.comb += [
-                        source.data.eq(data_buffer[8 * word_position : 8 * (word_position + bytes_in_stream)]),
-                        source.ctrl.eq(ctrl_buffer[1 * word_position : 1 * (word_position + bytes_in_stream)]),
+                        source.p.data.eq(data_buffer[8 * word_position : 8 * (word_position + bytes_in_stream)]),
+                        source.p.ctrl.eq(ctrl_buffer[1 * word_position : 1 * (word_position + bytes_in_stream)]),
                     ]
 
         #
@@ -230,9 +231,9 @@ class CTCSkipInserter(wiring.Component):
 
     Attributes
     ----------
-    sink: USBRawSuperSpeedStream(), input stream
+    sink: raw SuperSpeed stream (USBRawSuperSpeedPayload), input stream
         The stream into which SKP ordered sets should be inserted.
-    source: USBRawSuperSpeedStream(), output stream
+    source: raw SuperSpeed stream (USBRawSuperSpeedPayload), output stream
         The relevant stream with SKP ordered sets inserted.
 
     can_send_skip: Signal(), input
@@ -248,8 +249,8 @@ class CTCSkipInserter(wiring.Component):
 
     def __init__(self):
         super().__init__({
-            "sink":           In(USBRawSuperSpeedStream.Signature()),
-            "source":         Out(USBRawSuperSpeedStream.Signature()),
+            "sink":           In(stream.Signature(USBRawSuperSpeedPayload())),
+            "source":         Out(stream.Signature(USBRawSuperSpeedPayload())),
 
             "can_send_skip":  In(1),
             "sending_skip":   Out(1),
@@ -290,7 +291,7 @@ class CTCSkipInserter(wiring.Component):
         #
         # SKP insertion timing.
         #
-        bytes_per_word = len(self.sink.ctrl)
+        bytes_per_word = len(self.sink.p.ctrl)
         data_bytes_elapsed = Signal(range(self.SKIP_BYTE_LIMIT))
 
         # Count each byte of data we send...
@@ -316,13 +317,13 @@ class CTCSkipInserter(wiring.Component):
             m.d.comb += self.sending_skip.eq(1)
             m.d.ss += [
                 source.valid       .eq(1),
-                source.data        .eq(SKP.value_const().replicate(len(source.ctrl))),
-                source.ctrl        .eq(SKP.ctrl_const().replicate(len(source.ctrl))),
+                source.p.data      .eq(SKP.value_const().replicate(len(source.p.ctrl))),
+                source.p.ctrl      .eq(SKP.ctrl_const().replicate(len(source.p.ctrl))),
             ]
 
         with m.Else():
             m.d.ss += [
-                self.source        .stream_eq(self.sink),
+                *stream_eq(self.source, self.sink),
             ]
 
         return m

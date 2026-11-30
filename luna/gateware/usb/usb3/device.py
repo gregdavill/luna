@@ -24,7 +24,7 @@ from .endpoints            import USB3ControlEndpoint
 from .protocol.endpoint    import SuperSpeedEndpointMultiplexer
 
 # Temporary
-from ..stream              import USBRawSuperSpeedStream
+from ..stream              import USBRawSuperSpeedPayload
 from ...stream             import stream_eq
 from ...stream.future      import Packet
 from ...utils              import unflipped
@@ -64,8 +64,8 @@ class USBSuperSpeedDevice(wiring.Component):
         })
 
         # Temporary, debug signals: copies of internal streams (ready included), so not ports.
-        self.rx_data_tap         = USBRawSuperSpeedStream()
-        self.tx_data_tap         = USBRawSuperSpeedStream()
+        self.rx_data_tap         = stream.Signature(USBRawSuperSpeedPayload()).create()
+        self.tx_data_tap         = stream.Signature(USBRawSuperSpeedPayload()).create()
 
         self.ep_tx_stream        = stream.Signature(Packet(unsigned(32), mask=4)).create()
         self.ep_tx_length        = Signal(range(1024 + 1))
@@ -243,8 +243,8 @@ class USBSuperSpeedDevice(wiring.Component):
         # Tap our transmit and receive lines, so they can be externally analyzed.
         if self._link_layer is None:
             m.d.comb += [
-                self.rx_data_tap   .tap(physical.source),
-                self.tx_data_tap   .tap(physical.sink),
+                *stream_eq(self.rx_data_tap, physical.source, ready=False),
+                *stream_eq(self.tx_data_tap, physical.sink, ready=False),
             ]
         m.d.comb += [
             *stream_eq(self.ep_tx_stream, protocol.endpoint_interface.tx, ready=False),

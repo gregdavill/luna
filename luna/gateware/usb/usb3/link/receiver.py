@@ -6,7 +6,7 @@
 """ Header Packet Rx-handling gateware. """
 
 from amaranth                      import *
-from amaranth.lib                 import wiring
+from amaranth.lib                 import stream, wiring
 from amaranth.lib.wiring          import In, Out
 
 from usb_protocol.types.superspeed import LinkCommand
@@ -15,7 +15,8 @@ from .header                       import HeaderPacket, HeaderQueue
 from .crc                          import compute_usb_crc5, HeaderPacketCRC
 from .command                      import LinkCommandGenerator
 from ..physical.coding             import SHP, EPF, stream_matches_symbols
-from ...stream                     import USBRawSuperSpeedStream
+from ...stream                     import USBRawSuperSpeedPayload
+from ....stream                    import stream_eq
 
 
 class RawHeaderPacketReceiver(wiring.Component):
@@ -27,7 +28,7 @@ class RawHeaderPacketReceiver(wiring.Component):
 
     Attributes
     ----------
-    sink: USBRawSuperSpeedStream(), input (monitor only)
+    sink: raw SuperSpeed stream (USBRawSuperSpeedPayload), input (monitor only)
         Stream that the USB data to be monitored.
     packet: HeaderPacket(), output
         The de-serialized form of our header packet.
@@ -46,7 +47,7 @@ class RawHeaderPacketReceiver(wiring.Component):
 
     """
 
-    sink:              In(USBRawSuperSpeedStream.Signature())
+    sink:              In(stream.Signature(USBRawSuperSpeedPayload()))
 
     # Header packet output.
     packet:            Out(HeaderPacket.get_layout())
@@ -78,7 +79,7 @@ class RawHeaderPacketReceiver(wiring.Component):
         # CRC-16 Generator
         #
         m.submodules.crc16 = crc16 = HeaderPacketCRC()
-        m.d.comb += crc16.data_input.eq(sink.data),
+        m.d.comb += crc16.data_input.eq(sink.p.data),
 
 
         #
@@ -104,7 +105,7 @@ class RawHeaderPacketReceiver(wiring.Component):
 
                     with m.If(sink.valid):
                         m.d.comb += crc16.advance_crc.eq(1)
-                        m.d.ss += packet[f'dw{n}'].eq(sink.data)
+                        m.d.ss += packet[f'dw{n}'].eq(sink.p.data)
                         m.next = f"RECEIVE_DW{n+1}"
 
             # RECEIVE_DW3 -- we'll receive and parse our final data word, which contains the fields
@@ -114,16 +115,16 @@ class RawHeaderPacketReceiver(wiring.Component):
                 with m.If(sink.valid):
                     m.d.ss += [
                         # Collect the fields from the DW...
-                        packet.crc16            .eq(sink.data[ 0:16]),
-                        packet.sequence_number  .eq(sink.data[16:19]),
-                        packet.dw3_reserved     .eq(sink.data[19:22]),
-                        packet.hub_depth        .eq(sink.data[22:25]),
-                        packet.delayed          .eq(sink.data[25]),
-                        packet.deferred         .eq(sink.data[26]),
-                        packet.crc5             .eq(sink.data[27:32]),
+                        packet.crc16            .eq(sink.p.data[ 0:16]),
+                        packet.sequence_number  .eq(sink.p.data[16:19]),
+                        packet.dw3_reserved     .eq(sink.p.data[19:22]),
+                        packet.hub_depth        .eq(sink.p.data[22:25]),
+                        packet.delayed          .eq(sink.p.data[25]),
+                        packet.deferred         .eq(sink.p.data[26]),
+                        packet.crc5             .eq(sink.p.data[27:32]),
 
                         # ... and pipeline a CRC of the to the link control word.
-                        expected_crc5           .eq(compute_usb_crc5(sink.data[16:27]))
+                        expected_crc5           .eq(compute_usb_crc5(sink.p.data[16:27]))
                     ]
 
                     m.next = "CHECK_PACKET"
@@ -173,9 +174,9 @@ class HeaderPacketReceiver(wiring.Component):
 
     Attributes
     ----------
-    sink: USBRawSuperSpeedStream(), input stream [monitor only]
+    sink: raw SuperSpeed stream (USBRawSuperSpeedPayload), input stream [monitor only]
         Stream that carries data from the physical layer, to be monitored.
-    source: USBRawSuperSpeedStream(), output stream
+    source: raw SuperSpeed stream (USBRawSuperSpeedPayload), output stream
         Stream that carries link commands from this unit down down to the physical layer.
 
     enable: Signal(), input
@@ -186,7 +187,7 @@ class HeaderPacketReceiver(wiring.Component):
         Strobe; can be asserted to indicate that a USB reset has occurred, and sequencing
         should be restarted.
 
-    queue: HeaderQueue(), output stream
+    queue: header queue (stream of HeaderPacket), output stream
         Stream carrying any header packets to be transmitted.
 
     retry_received: Signal(), input
@@ -223,15 +224,15 @@ class HeaderPacketReceiver(wiring.Component):
 
     SEQUENCE_NUMBER_WIDTH = 3
 
-    sink:                    In(USBRawSuperSpeedStream.Signature())
-    source:                  Out(USBRawSuperSpeedStream.Signature())
+    sink:                    In(stream.Signature(USBRawSuperSpeedPayload()))
+    source:                  Out(stream.Signature(USBRawSuperSpeedPayload()))
 
     # Simple controls.
     enable:                  In(1)
     usb_reset:               In(1)
 
     # Header Packet Queue
-    queue:                   Out(HeaderQueue.Signature())
+    queue:                   Out(HeaderQueue())
 
     # Event signaling.
     retry_received:          In(1)
@@ -378,7 +379,7 @@ class HeaderPacketReceiver(wiring.Component):
         m.submodules.receiver = rx = RawHeaderPacketReceiver()
         m.d.comb += [
             # Our receiver passively monitors the data received for header packets.
-            rx.sink                   .tap(self.sink),
+            *stream_eq(rx.sink, self.sink, ready=False),
 
             # Ensure it's always up to date about what sequence numbers we expect.
             rx.expected_sequence      .eq(expected_sequence_number),
@@ -447,7 +448,7 @@ class HeaderPacketReceiver(wiring.Component):
             self.queue.valid    .eq(buffers_filled > 0),
 
             # Always provide the value of our oldest packet out to our consumer.
-            self.queue.header    .eq(HeaderPacket(buffers[read_pointer]))
+            self.queue.payload   .eq(HeaderPacket(buffers[read_pointer]))
         ]
 
 
@@ -472,7 +473,7 @@ class HeaderPacketReceiver(wiring.Component):
         #
         m.submodules.lc_generator = lc_generator = LinkCommandGenerator()
         m.d.comb += [
-            self.source             .stream_eq(lc_generator.source),
+            *stream_eq(self.source, lc_generator.source),
             self.link_command_sent  .eq(lc_generator.done),
         ]
 

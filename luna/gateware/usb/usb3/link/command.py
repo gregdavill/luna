@@ -11,12 +11,12 @@ import operator
 from enum import IntEnum
 
 from amaranth          import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from .crc              import compute_usb_crc5
 from ..physical.coding import SLC, EPF, stream_matches_symbols, get_word_for_symbols
-from ...stream         import USBRawSuperSpeedStream
+from ...stream         import USBRawSuperSpeedPayload
 
 
 class LinkCommandDetector(wiring.Component):
@@ -26,7 +26,7 @@ class LinkCommandDetector(wiring.Component):
 
     Attributes
     ----------
-    sink: USBRawSuperSpeedStream, input stream
+    sink: raw SuperSpeed stream (USBRawSuperSpeedPayload), input stream
         The (aligned and descrambled) data stream captured from the physical layer.
 
     command: Signal(4), output
@@ -48,7 +48,7 @@ class LinkCommandDetector(wiring.Component):
     def __init__(self):
 
         super().__init__({
-            "sink":           In(USBRawSuperSpeedStream.Signature()),
+            "sink":           In(stream.Signature(USBRawSuperSpeedPayload())),
 
             # Link command information.
             "command":        Out(4),
@@ -91,12 +91,12 @@ class LinkCommandDetector(wiring.Component):
 
                 with m.If(self.sink.valid):
 
-                    link_command_word    = self.sink.data.word_select(0, 16)
-                    link_command_replica = self.sink.data.word_select(1, 16)
+                    link_command_word    = self.sink.p.data.word_select(0, 16)
+                    link_command_replica = self.sink.p.data.word_select(1, 16)
 
                     # The payload of a link command contains only data packets; and should never contain
                     # control packets. We'll sanity check this.
-                    contains_only_data = (self.sink.ctrl == 0)
+                    contains_only_data = (self.sink.p.ctrl == 0)
 
                     # A valid two-byte link command word is repeated twice, exactly. [USB3.2r1: 7.2.2.1]
                     # Per the specification, we can only accept commands where both copies match.
@@ -134,7 +134,7 @@ class LinkCommandGenerator(wiring.Component):
 
     Attributes
     ----------
-    source: USBRawSuperSpeedStream(), output stream
+    source: raw SuperSpeed stream (USBRawSuperSpeedPayload), output stream
         The data generated in sending our link commands.
 
     command: Signal(4), output
@@ -153,7 +153,7 @@ class LinkCommandGenerator(wiring.Component):
     def __init__(self):
 
         super().__init__({
-            "source":    Out(USBRawSuperSpeedStream.Signature()),
+            "source":    Out(stream.Signature(USBRawSuperSpeedPayload())),
 
             # Link command information.
             "command":   In(4),
@@ -195,8 +195,8 @@ class LinkCommandGenerator(wiring.Component):
                 header_data, header_ctrl = get_word_for_symbols(SLC, SLC, SLC, EPF)
                 m.d.comb += [
                     self.source.valid  .eq(1),
-                    self.source.data   .eq(header_data),
-                    self.source.ctrl   .eq(header_ctrl),
+                    self.source.p.data .eq(header_data),
+                    self.source.p.ctrl .eq(header_ctrl),
                 ]
 
                 # ... and keep driving it until it's accepted.
@@ -218,9 +218,9 @@ class LinkCommandGenerator(wiring.Component):
 
                     # ... and then duplicate it as a command onto the output.
                     self.source.valid        .eq(1),
-                    self.source.data[ 0:16]  .eq(link_command),
-                    self.source.data[16:32]  .eq(link_command),
-                    self.source.ctrl         .eq(0)
+                    self.source.p.data[ 0:16]  .eq(link_command),
+                    self.source.p.data[16:32]  .eq(link_command),
+                    self.source.p.ctrl       .eq(0)
                 ]
 
                 # ... and keep driving it until it's accepted.

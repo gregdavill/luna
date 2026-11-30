@@ -239,7 +239,7 @@ class TransactionPacketGenerator(wiring.Component):
 
     Attributes
     ----------
-    header_source: HeaderQueue(), output stream
+    header_source: header queue (stream of HeaderPacket), output stream
         The stream that carries any generated header packet requests.
     interface: HandshakeGeneratorInterface(), to/from endpoint
         The control interface for our packet; meant to be carried to various endpoints.
@@ -248,7 +248,7 @@ class TransactionPacketGenerator(wiring.Component):
         The address associated with the device; used to fill in header packet fields.
     """
 
-    header_source: Out(HeaderQueue.Signature())
+    header_source: Out(HeaderQueue())
     interface:     Out(HandshakeGeneratorInterface.Signature())
 
     address:       In(7)
@@ -294,7 +294,7 @@ class TransactionPacketGenerator(wiring.Component):
             response = response_type()
             m.d.comb += [
                 header_source.valid       .eq(1),
-                header_source.header      .eq(response.as_value()),
+                header_source.payload     .eq(response.as_value()),
 
                 response.type             .eq(HeaderPacketType.TRANSACTION),
                 response.device_address   .eq(device_address),
@@ -385,13 +385,13 @@ class TransactionPacketReceiver(wiring.Component):
 
     Attributes
     ----------
-    header_sink: HeaderQueue(), input stream
+    header_sink: header queue (stream of HeaderPacket), input stream
         The stream that carries received header packets up from the host.
     interface: HandshakeReceiverInterface(), output to endpoint
         Interface that detects transaction packets and reports them to the endpoint.
     """
 
-    header_sink: In(HeaderQueue.Signature())
+    header_sink: In(HeaderQueue())
     interface:   Out(HandshakeReceiverInterface.Signature())
 
     address:     In(7)
@@ -410,7 +410,7 @@ class TransactionPacketReceiver(wiring.Component):
 
         # Figure out the vitals for the relevant packet.
         new_packet = header_sink.valid
-        is_for_us  = header_sink.get_type() == HeaderPacketType.TRANSACTION
+        is_for_us  = header_sink.payload.get_type() == HeaderPacketType.TRANSACTION
 
         # Handle any transaction packets.
         with m.If(new_packet & is_for_us):
@@ -420,7 +420,7 @@ class TransactionPacketReceiver(wiring.Component):
             m.d.comb += header_sink.ready.eq(1)
 
             # Handle the packet according to its subtype.
-            with m.Switch(header_sink.header.dw1[0:4]):
+            with m.Switch(header_sink.payload.dw1[0:4]):
 
                 #
                 # STATUS packets -- packets requesting a status stage handshake.
@@ -428,7 +428,7 @@ class TransactionPacketReceiver(wiring.Component):
                 with m.Case(TransactionPacketSubtype.STATUS):
 
                     # Handle our packet as a status packet...
-                    status_packet = StatusHeaderPacket(header_sink.header.as_value())
+                    status_packet = StatusHeaderPacket(header_sink.payload.as_value())
 
                     m.d.comb += [
                         # ... fill the fields out in our interface...
@@ -446,7 +446,7 @@ class TransactionPacketReceiver(wiring.Component):
                 with m.Case(TransactionPacketSubtype.ACK):
 
                     # Handle our packet as a status packet...
-                    ack_packet = ACKHeaderPacket(header_sink.header.as_value())
+                    ack_packet = ACKHeaderPacket(header_sink.payload.as_value())
 
                     m.d.comb += [
                         # ... fill the fields out in our interface...
@@ -471,16 +471,16 @@ class PingResponder(wiring.Component):
 
     Attributes
     ----------
-    header_sink: HeaderQueue(), input stream
+    header_sink: header queue (stream of HeaderPacket), input stream
         Header packets from the link layer (the PINGs are taken; TPs are also the TP receiver's).
-    header_source: HeaderQueue(), output stream
+    header_source: header queue (stream of HeaderPacket), output stream
         PING_RESPONSE TPs to the link layer.
     address: Signal(7), input
         The device's address.
     """
 
-    header_sink:   In(HeaderQueue.Signature())
-    header_source: Out(HeaderQueue.Signature())
+    header_sink:   In(HeaderQueue())
+    header_source: Out(HeaderQueue())
     address:       In(7)
 
     def elaborate(self, platform):
@@ -494,7 +494,7 @@ class PingResponder(wiring.Component):
         response = NRDYHeaderPacket()     # (PING_RESPONSE: NRDY's fields [Table 8-24])
         m.d.comb += [
             source.valid               .eq(pending),
-            source.header              .eq(response.as_value()),
+            source.payload             .eq(response.as_value()),
             response.type              .eq(HeaderPacketType.TRANSACTION),
             response.device_address    .eq(self.address),
             response.subtype           .eq(TransactionPacketSubtype.PING_RESPONSE),
@@ -504,13 +504,13 @@ class PingResponder(wiring.Component):
         with m.If(source.valid & source.ready):
             m.d.ss += pending.eq(0)
 
-        is_ping = (sink.get_type() == HeaderPacketType.TRANSACTION) & \
-            (sink.header.dw1[0:4] == TransactionPacketSubtype.PING)
+        is_ping = (sink.payload.get_type() == HeaderPacketType.TRANSACTION) & \
+            (sink.payload.dw1[0:4] == TransactionPacketSubtype.PING)
         with m.If(sink.valid & is_ping):
             m.d.comb += sink.ready.eq(1)
             m.d.ss += [
                 pending    .eq(1),
-                direction  .eq(sink.header.dw1[7]),
-                endpoint   .eq(sink.header.dw1[8:12]),
+                direction  .eq(sink.payload.dw1[7]),
+                endpoint   .eq(sink.payload.dw1[8:12]),
             ]
         return m

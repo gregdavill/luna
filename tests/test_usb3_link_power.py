@@ -16,6 +16,7 @@ from usb_protocol.types.superspeed import LinkCommand
 from luna.gateware.usb.usb3.link.command     import LinkCommandGenerator, LinkCommandDetector
 from luna.gateware.usb.usb3.link.transmitter import PacketTransmitter
 from luna.gateware.usb.usb3.link.receiver    import HeaderPacketReceiver
+from luna.gateware.stream                    import stream_eq
 
 
 class _Bench(Elaboratable):
@@ -34,9 +35,9 @@ class _Bench(Elaboratable):
         m.submodules.receiver      = self.receiver
         m.submodules.decoder       = self.decoder
         m.d.comb += [
-            self.transmitter.sink    .stream_eq(self.host_commands.source, omit={'ready'}),
+            *stream_eq(self.transmitter.sink, self.host_commands.source, ready=False),
             self.host_commands.source.ready.eq(1),
-            self.decoder.sink        .stream_eq(self.receiver.source, omit={'ready'}),
+            self.decoder.sink.payload.eq(self.receiver.source.payload),
             self.decoder.sink.valid  .eq(self.receiver.source.valid & self.source_ready),
             self.receiver.source.ready.eq(self.source_ready),
             self.receiver.enable     .eq(self.enable),

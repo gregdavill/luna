@@ -86,8 +86,8 @@ def stream_matches_symbols(stream, *target_symbols, include_ready=False):
 
     return (
         stream.valid & stream_ready  &
-        (stream.data == target_data) &
-        (stream.ctrl == target_ctrl)
+        (stream.p.data == target_data) &
+        (stream.p.ctrl == target_ctrl)
     )
 
 
@@ -96,7 +96,7 @@ def stream_word_matches_symbol(stream, word_number, *, symbol):
 
     return (
         stream.valid &
-        (stream.data.word_select(word_number, 8) == symbol.value) &
-        (stream.ctrl[word_number] == symbol.ctrl)
+        (stream.p.data.word_select(word_number, 8) == symbol.value) &
+        (stream.p.ctrl[word_number] == symbol.ctrl)
     )
 

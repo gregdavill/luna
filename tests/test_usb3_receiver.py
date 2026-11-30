@@ -18,8 +18,8 @@ class RawHeaderPacketReceiverTest(LunaSSGatewareTestCase):
 
         # Provide each word of our data to our receiver...
         for data, ctrl in tuples:
-            yield self.dut.sink.data.eq(data)
-            yield self.dut.sink.ctrl.eq(ctrl)
+            yield self.dut.sink.p.data.eq(data)
+            yield self.dut.sink.p.ctrl.eq(ctrl)
             yield
 
 
@@ -60,8 +60,8 @@ class RawHeaderPacketReceiverTest(LunaSSGatewareTestCase):
         # Both must be received.
         received = 0
         for data, ctrl in packet + packet + [(0, 0)]*3:
-            yield dut.sink.data.eq(data)
-            yield dut.sink.ctrl.eq(ctrl)
+            yield dut.sink.p.data.eq(data)
+            yield dut.sink.p.ctrl.eq(ctrl)
             yield
             received += (yield dut.new_packet)
             self.assertEqual((yield dut.bad_packet),   0)

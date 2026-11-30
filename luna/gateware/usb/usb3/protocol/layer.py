@@ -10,7 +10,6 @@ from amaranth.lib        import wiring
 from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ..link.header    import HeaderQueueArbiter, HeaderQueueDemultiplexer
-from ...stream        import USBRawSuperSpeedStream
 from ....stream       import stream_eq
 
 from .link_management import LinkManagementPacketHandler
@@ -52,11 +51,11 @@ class USB3ProtocolLayer(wiring.Component):
 
         # One-to-many Header demultiplexer.
         m.submodules.hp_demux = hp_demux = HeaderQueueDemultiplexer()
-        m.d.comb += hp_demux.sink.header_eq(link.header_source)
+        m.d.comb += stream_eq(hp_demux.sink, link.header_source)
 
         # Many-to-one Header multiplexer.
         m.submodules.hp_mux = hp_mux = HeaderQueueArbiter()
-        m.d.comb += link.header_sink.header_eq(hp_mux.source)
+        m.d.comb += stream_eq(link.header_sink, hp_mux.source)
 
 
         #

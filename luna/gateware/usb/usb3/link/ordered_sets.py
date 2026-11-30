@@ -10,11 +10,12 @@
 """
 
 from amaranth import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from ..physical.coding import D, COM
-from ...stream         import USBRawSuperSpeedStream
+from ...stream         import USBRawSuperSpeedPayload
+from ....stream        import stream_eq
 
 TS1_SET_ID = D(10, 2)
 TS2_SET_ID = D(5,  2)
@@ -60,7 +61,7 @@ class TSBurstDetector(wiring.Component):
 
     Parameters
     ----------
-    sink: USBRawSuperSpeedStream(), input stream
+    sink: raw SuperSpeed stream (USBRawSuperSpeedPayload), input stream
         The sink to monitor for ordered sets; should be fed pre-descrambler data.
     detected: Signal(), output
         Strobe; pulses high when a burst of ordered sets has been received.
@@ -73,7 +74,7 @@ class TSBurstDetector(wiring.Component):
         self._include_config      = include_config
 
         super().__init__({
-            "sink":      In(USBRawSuperSpeedStream.Signature()),
+            "sink":      In(stream.Signature(USBRawSuperSpeedPayload())),
             "detected":  Out(1),
         })
 
@@ -94,8 +95,8 @@ class TSBurstDetector(wiring.Component):
         consecutive_set_count = Signal(range(0, self._detection_threshold + 1))
 
         # Aliases.
-        data  = self.sink.data
-        ctrl  = self.sink.ctrl
+        data  = self.sink.p.data
+        ctrl  = self.sink.p.ctrl
 
 
         def advance_on_match(count, target_ctrl=0b0000, fail_state="NONE_DETECTED"):
@@ -204,7 +205,7 @@ class TSEmitter(wiring.Component):
         self._include_config    = include_config
 
         super().__init__({
-            "source":  Out(USBRawSuperSpeedStream.Signature()),
+            "source":  Out(stream.Signature(USBRawSuperSpeedPayload())),
 
             "start":   In(1),
             "done":    Out(1),
@@ -238,21 +239,19 @@ class TSEmitter(wiring.Component):
                     is_last_word = (i + 1 == len(self._set_data))
                     m.d.comb += [
                         self.source.valid  .eq(1),
-                        self.source.data   .eq(self._set_data[i]),
-                        self.source.ctrl   .eq(self._first_word_ctrl if i == 0 else 0b0000),
-                        self.source.first  .eq(i == 0),
-                        self.source.last   .eq(is_last_word)
+                        self.source.p.data .eq(self._set_data[i]),
+                        self.source.p.ctrl .eq(self._first_word_ctrl if i == 0 else 0b0000),
                     ]
 
                     # If this is the first data word of our Training Set, we'll optionally set
                     # our control fields.
                     if self._include_config and (i == 1):
                         with m.If(self.request_hot_reset):
-                            m.d.comb += self.source.data.word_select(1, 8)[0].eq(1)
+                            m.d.comb += self.source.p.data.word_select(1, 8)[0].eq(1)
                         with m.If(self.request_loopback):
-                            m.d.comb += self.source.data.word_select(1, 8)[2].eq(1)
+                            m.d.comb += self.source.p.data.word_select(1, 8)[2].eq(1)
                         with m.If(self.request_no_scrambling):
-                            m.d.comb += self.source.data.word_select(1, 8)[3].eq(1)
+                            m.d.comb += self.source.p.data.word_select(1, 8)[3].eq(1)
 
 
                     with m.If(self.source.ready):
@@ -292,8 +291,8 @@ class TSTransceiver(wiring.Component):
     def __init__(self):
 
         super().__init__({
-            "sink":                     In(USBRawSuperSpeedStream.Signature()),
-            "source":                   Out(USBRawSuperSpeedStream.Signature()),
+            "sink":                     In(stream.Signature(USBRawSuperSpeedPayload())),
+            "source":                   Out(stream.Signature(USBRawSuperSpeedPayload())),
 
             # Detectors
             "tseq_detected":            Out(1),
@@ -335,7 +334,7 @@ class TSTransceiver(wiring.Component):
             sets_in_burst   = 32
         )
         m.d.comb += [
-            tseq_detector.sink  .tap(self.sink),
+            *stream_eq(tseq_detector.sink, self.sink, ready=False),
             self.tseq_detected  .eq(tseq_detector.detected)
         ]
 
@@ -345,7 +344,7 @@ class TSTransceiver(wiring.Component):
             sets_in_burst   = 8
         )
         m.d.comb += [
-            ts1_detector.sink   .tap(self.sink),
+            *stream_eq(ts1_detector.sink, self.sink, ready=False),
             self.ts1_detected   .eq(ts1_detector.detected)
         ]
 
@@ -355,7 +354,7 @@ class TSTransceiver(wiring.Component):
             sets_in_burst   = 8
         )
         m.d.comb += [
-            inverted_ts1_detector.sink  .tap(self.sink),
+            *stream_eq(inverted_ts1_detector.sink, self.sink, ready=False),
             self.inverted_ts1_detected  .eq(inverted_ts1_detector.detected)
         ]
 
@@ -366,7 +365,7 @@ class TSTransceiver(wiring.Component):
             include_config  = True
         )
         m.d.comb += [
-            ts2_detector.sink   .tap(self.sink),
+            *stream_eq(ts2_detector.sink, self.sink, ready=False),
             self.ts2_detected   .eq(ts2_detector.detected),
 
             self.hot_reset_requested    .eq(ts2_detector.hot_reset),
@@ -388,7 +387,7 @@ class TSTransceiver(wiring.Component):
         with m.If(self.send_tseq_burst):
             m.d.comb += [
                 tseq_generator.start .eq(1),
-                self.source          .stream_eq(tseq_generator.source)
+                *stream_eq(self.source, tseq_generator.source)
             ]
 
         # TS1 generator
@@ -399,7 +398,7 @@ class TSTransceiver(wiring.Component):
         with m.If(self.send_ts1_burst):
             m.d.comb += [
                 ts1_generator.start  .eq(1),
-                self.source          .stream_eq(ts1_generator.source)
+                *stream_eq(self.source, ts1_generator.source)
             ]
 
         # TS2 Generator
@@ -414,7 +413,7 @@ class TSTransceiver(wiring.Component):
                 ts2_generator.request_hot_reset     .eq(self.request_hot_reset),
                 ts2_generator.request_loopback      .eq(self.request_loopback),
                 ts2_generator.request_no_scrambling .eq(self.request_no_scrambling),
-                self.source                         .stream_eq(ts2_generator.source),
+                *stream_eq(self.source, ts2_generator.source),
             ]
 
         #

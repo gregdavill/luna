@@ -12,7 +12,7 @@ from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from ....interface.pipe import TXDeemphMode
-from ...stream          import USBRawSuperSpeedStream, SuperSpeedStreamArbiter
+from ...stream          import USBRawSuperSpeedPayload, SuperSpeedStreamArbiter
 from ....stream         import stream_eq
 from ....stream.future  import Packet
 from ..physical.coding  import IDL
@@ -62,8 +62,8 @@ class USB3LinkLayer(wiring.Component):
             "ss_training":                Out(1),                 # o
 
             # Header packet exchanges.
-            "header_sink":                In(HeaderQueue.Signature()),
-            "header_source":              Out(HeaderQueue.Signature()),
+            "header_sink":                In(HeaderQueue()),
+            "header_source":              Out(HeaderQueue()),
 
             # Data packet exchange interface.
             "data_source":                Out(stream.Signature(Packet(unsigned(32), mask=4))),
@@ -116,15 +116,15 @@ class USB3LinkLayer(wiring.Component):
         #
         # Training Set Detectors/Emitters
         #
-        training_set_source = USBRawSuperSpeedStream()
+        training_set_source = stream.Signature(USBRawSuperSpeedPayload()).create()
 
         m.submodules.ts = ts = TSTransceiver()
         m.d.comb += [
             # Note: we bring the physical layer's "raw" (non-descrambled) source to the TS detector,
             # as we'll still need to detect non-scrambled TS1s and TS2s if they arrive during normal
             # operation.
-            ts.sink              .tap(physical_layer.raw_source),
-            training_set_source  .stream_eq(ts.source)
+            *stream_eq(ts.sink, physical_layer.raw_source, ready=False),
+            *stream_eq(training_set_source, ts.source)
         ]
 
 
@@ -133,7 +133,7 @@ class USB3LinkLayer(wiring.Component):
         # Idle handshake / logical idle detection.
         #
         m.submodules.idle = idle = IdleHandshakeHandler()
-        m.d.comb += idle.sink.tap(physical_layer.source)
+        m.d.comb += stream_eq(idle.sink, physical_layer.source, ready=False)
 
 
         #
@@ -244,11 +244,11 @@ class USB3LinkLayer(wiring.Component):
         m.d.comb += [
             self.debug_tx_credits           .eq(transmitter.credits_available),
             self.debug_tx_pending           .eq(transmitter.packets_to_send),
-            transmitter.sink                .tap(physical_layer.source),
+            *stream_eq(transmitter.sink, physical_layer.source, ready=False),
             transmitter.enable              .eq(link_ready),
             transmitter.usb_reset           .eq(self.in_reset),
 
-            transmitter.queue               .header_eq(hp_mux.source),
+            *stream_eq(transmitter.queue, hp_mux.source),
 
             # Link state management handling.
             timers.link_command_received  .eq(transmitter.link_command_received),
@@ -263,12 +263,12 @@ class USB3LinkLayer(wiring.Component):
         #
         m.submodules.header_rx = header_rx = HeaderPacketReceiver()
         m.d.comb += [
-            header_rx.sink                   .tap(physical_layer.source),
+            *stream_eq(header_rx.sink, physical_layer.source, ready=False),
             header_rx.enable                 .eq(link_ready),
             header_rx.usb_reset              .eq(self.in_reset),
 
             # Bring our header packet interface to the protocol layer.
-            self.header_source               .header_eq(header_rx.queue),
+            *stream_eq(self.header_source, header_rx.queue),
 
             # Keepalive handling.
             timers.link_command_transmitted  .eq(header_rx.source.valid),
@@ -328,7 +328,7 @@ class USB3LinkLayer(wiring.Component):
         # Receiver.
         m.submodules.data_rx = data_rx = DataPacketReceiver()
         m.d.comb += [
-            data_rx.sink                .tap(physical_layer.source),
+            *stream_eq(data_rx.sink, physical_layer.source, ready=False),
 
             # Data interface to Protocol layer.
             *stream_eq(self.data_source, data_rx.source),
@@ -395,8 +395,8 @@ class USB3LinkLayer(wiring.Component):
             m.d.comb += [
                 # Drive our idle stream with our IDL value (0x00)...
                 physical_layer.sink.valid    .eq(1),
-                physical_layer.sink.data     .eq(IDL.value),
-                physical_layer.sink.ctrl     .eq(IDL.ctrl),
+                physical_layer.sink.p.data   .eq(IDL.value),
+                physical_layer.sink.p.ctrl   .eq(IDL.ctrl),
 
                 # Let the physical layer know it can insert CTC skips whenever data is being accepted
                 # from our logical idle stream.
@@ -405,7 +405,7 @@ class USB3LinkLayer(wiring.Component):
 
         # Otherwise, output our stream data.
         with m.Else():
-            m.d.comb += physical_layer.sink.stream_eq(arbiter.source)
+            m.d.comb += stream_eq(physical_layer.sink, arbiter.source)
 
         # The arbiter's ready is the physical layer's, idle or not; our sources only look at `ready`
         # while `valid`. Gating it with `idle` put every stream's valid on every other stream's

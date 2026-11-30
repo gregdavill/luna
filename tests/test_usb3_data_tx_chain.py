@@ -42,11 +42,11 @@ class _Bench(Elaboratable):
             ptx.header               .eq(header),
             ptx.generate             .eq(pending),
             *stream_eq(ptx.data_sink, dtx.data_source),
-            rx.sink                  .stream_eq(ptx.source, omit={'ready'}),
+            *stream_eq(rx.sink, ptx.source, ready=False),
             ptx.source.ready         .eq(1),           # (the physical layer always takes words)
         ]
         with m.If(dtx.header_source.valid & ~pending):
-            m.d.ss += [header.eq(dtx.header_source.header), pending.eq(1)]
+            m.d.ss += [header.eq(dtx.header_source.payload), pending.eq(1)]
         with m.If(ptx.done):
             m.d.ss += pending.eq(0)
         return m

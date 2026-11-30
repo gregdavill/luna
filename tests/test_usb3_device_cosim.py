@@ -58,8 +58,8 @@ def unpack(layout, value):
 class LinkStub(Elaboratable):
     """ The link layer's protocol-side interface (as USB3LinkLayer's), driven by the host model. """
     def __init__(self):
-        self.header_sink               = HeaderQueue()  # device -> host
-        self.header_source             = HeaderQueue()  # host -> device
+        self.header_sink               = HeaderQueue().create()  # device -> host
+        self.header_source             = HeaderQueue().create()  # host -> device
         self.data_source               = stream.Signature(Packet(unsigned(32), mask=4)).create()
         self.data_header_from_host     = DataHeaderPacket()
         self.data_source_complete      = Signal()
@@ -137,8 +137,8 @@ class Host:
         ctx.set(link.data_sink_idle, 1)
         current = None
         async for clk_edge, rst, *values in ctx.tick("ss").sample(
-                link.header_sink.valid, link.header_sink.header.dw0, link.header_sink.header.dw1,
-                link.header_sink.header.dw2, link.data_sink.p.mask, link.data_sink.p.data,
+                link.header_sink.valid, link.header_sink.payload.dw0, link.header_sink.payload.dw1,
+                link.header_sink.payload.dw2, link.data_sink.p.mask, link.data_sink.p.data,
                 link.data_sink.p.first, link.data_sink.p.last, link.data_sink_send_zlp,
                 link.data_sink_endpoint_number, link.data_sink_sequence_number,
                 link.data_sink_length, link.data_sink_direction, link.data_sink_end_of_burst,
@@ -171,9 +171,9 @@ class Host:
         dw0 = pack(packet.DW0_LAYOUT, type=TRANSACTION, device_address=self.address)
         dw1 = pack(packet.DW1_LAYOUT, **{k: v for k, v in fields.items() if k in dict(packet.DW1_LAYOUT)})
         dw2 = pack(packet.DW2_LAYOUT, **{k: v for k, v in fields.items() if k in dict(packet.DW2_LAYOUT)})
-        ctx.set(hq.header.dw0, dw0)
-        ctx.set(hq.header.dw1, dw1)
-        ctx.set(hq.header.dw2, dw2)
+        ctx.set(hq.payload.dw0, dw0)
+        ctx.set(hq.payload.dw1, dw1)
+        ctx.set(hq.payload.dw2, dw2)
         ctx.set(hq.valid, 1)
         for _ in range(100):
             await ctx.tick("ss")
@@ -187,9 +187,9 @@ class Host:
     async def send_header(self, ctx, dw0, dw1=0, dw2=0):
         """ Sends a raw header packet. """
         hq = self.link.header_source
-        ctx.set(hq.header.dw0, dw0)
-        ctx.set(hq.header.dw1, dw1)
-        ctx.set(hq.header.dw2, dw2)
+        ctx.set(hq.payload.dw0, dw0)
+        ctx.set(hq.payload.dw1, dw1)
+        ctx.set(hq.payload.dw2, dw2)
         ctx.set(hq.valid, 1)
         for _ in range(100):
             await ctx.tick("ss")

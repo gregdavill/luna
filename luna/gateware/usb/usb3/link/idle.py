@@ -6,10 +6,10 @@
 """ Logical idle detection / polling gateware. """
 
 from amaranth         import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
-from ...stream        import USBRawSuperSpeedStream
+from ...stream        import USBRawSuperSpeedPayload
 
 class IdleHandshakeHandler(wiring.Component):
     """ Unit that performs the USB3 idle handshake.
@@ -24,7 +24,7 @@ class IdleHandshakeHandler(wiring.Component):
         :attr:``idle_handshake_complete`` signal. It should be asserted once we enter
         Polling.Idle.
 
-    sink: USBRawSuperSpeedStream(), input stream
+    sink: raw SuperSpeed stream (USBRawSuperSpeedPayload), input stream
         Raw post-descrambling stream from the physical layer.
 
     idle_detected: Signal(), output
@@ -42,7 +42,7 @@ class IdleHandshakeHandler(wiring.Component):
     def __init__(self):
 
         super().__init__({
-            "sink":                     In(USBRawSuperSpeedStream.Signature()),
+            "sink":                     In(stream.Signature(USBRawSuperSpeedPayload())),
 
             "enable":                   In(1),
             "idle_detected":            Out(1),
@@ -53,8 +53,8 @@ class IdleHandshakeHandler(wiring.Component):
     def elaborate(self, platform):
         m = Module()
 
-        data_word = self.sink.data
-        ctrl_word = self.sink.ctrl
+        data_word = self.sink.p.data
+        ctrl_word = self.sink.p.ctrl
 
         # Capture the previous data word; so we have a record of eight consecutive signals.
         last_word = Signal.like(data_word)

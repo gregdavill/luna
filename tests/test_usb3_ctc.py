@@ -17,8 +17,8 @@ class CTCSkipRemoverTest(LunaSSGatewareTestCase):
 
 
     def provide_input(self, data, ctrl):
-        yield self.dut.sink.data.eq(data)
-        yield self.dut.sink.ctrl.eq(ctrl)
+        yield self.dut.sink.p.data.eq(data)
+        yield self.dut.sink.p.ctrl.eq(ctrl)
         yield
 
 
@@ -35,8 +35,8 @@ class CTCSkipRemoverTest(LunaSSGatewareTestCase):
 
         # Once it does go high, it should be accompanied by valid input data.
         self.assertEqual((yield source.valid), 1)
-        self.assertEqual((yield source.data), 0xAABBCCDD)
-        self.assertEqual((yield source.ctrl), 0)
+        self.assertEqual((yield source.p.data), 0xAABBCCDD)
+        self.assertEqual((yield source.p.ctrl), 0)
         yield from self.provide_input(0x11223344, 0b1100)
 
         # If data with SKPs were provided, our output should be invalid, until we
@@ -45,11 +45,11 @@ class CTCSkipRemoverTest(LunaSSGatewareTestCase):
 
         # Once we do, we should see a copy of our data without the SKPs included.
         yield
-        self.assertEqual((yield source.data), 0x334471BA)
-        self.assertEqual((yield source.ctrl), 0)
+        self.assertEqual((yield source.p.data), 0x334471BA)
+        self.assertEqual((yield source.p.ctrl), 0)
         yield
-        self.assertEqual((yield source.data), 0x33441122)
-        self.assertEqual((yield source.ctrl), 0b11)
+        self.assertEqual((yield source.p.data), 0x33441122)
+        self.assertEqual((yield source.p.ctrl), 0b11)
 
 
     @ss_domain_test_case
@@ -65,8 +65,8 @@ class CTCSkipRemoverTest(LunaSSGatewareTestCase):
 
         # Once it does go high, it should be accompanied by valid input data.
         self.assertEqual((yield source.valid), 1)
-        self.assertEqual((yield source.data), 0xAABBCCDD)
-        self.assertEqual((yield source.ctrl), 0)
+        self.assertEqual((yield source.p.data), 0xAABBCCDD)
+        self.assertEqual((yield source.p.ctrl), 0)
         yield from self.provide_input(0x113C3C44, 0b0110)
 
         # If data with SKPs were provided, our output should be invalid, until we
@@ -75,11 +75,11 @@ class CTCSkipRemoverTest(LunaSSGatewareTestCase):
 
         # Once we do, we should see a copy of our data without the SKPs included.
         yield from self.provide_input(0x55667788, 0b0000)
-        self.assertEqual((yield source.data), 0x114471BA)
-        self.assertEqual((yield source.ctrl), 0)
+        self.assertEqual((yield source.p.data), 0x114471BA)
+        self.assertEqual((yield source.p.ctrl), 0)
         yield
-        self.assertEqual((yield source.data), 0x55667788)
-        self.assertEqual((yield source.ctrl), 0)
+        self.assertEqual((yield source.p.data), 0x55667788)
+        self.assertEqual((yield source.p.ctrl), 0)
 
 
     @ss_domain_test_case
@@ -95,8 +95,8 @@ class CTCSkipRemoverTest(LunaSSGatewareTestCase):
 
         # Once it does go high, it should be accompanied by valid input data.
         self.assertEqual((yield source.valid), 1)
-        self.assertEqual((yield source.data), 0xAABBCCDD)
-        self.assertEqual((yield source.ctrl), 0)
+        self.assertEqual((yield source.p.data), 0xAABBCCDD)
+        self.assertEqual((yield source.p.ctrl), 0)
         yield from self.provide_input(0x11223344, 0b1100)
 
         # If data with SKPs were provided, our output should be invalid, until we
@@ -105,11 +105,11 @@ class CTCSkipRemoverTest(LunaSSGatewareTestCase):
 
         # Once we do, we should see a copy of our data without the SKPs included.
         yield
-        self.assertEqual((yield source.data), 0x44556677)
-        self.assertEqual((yield source.ctrl), 0)
+        self.assertEqual((yield source.p.data), 0x44556677)
+        self.assertEqual((yield source.p.ctrl), 0)
         yield
-        self.assertEqual((yield source.data), 0x44112233)
-        self.assertEqual((yield source.ctrl), 0b110)
+        self.assertEqual((yield source.p.data), 0x44112233)
+        self.assertEqual((yield source.p.ctrl), 0b110)
 
 
     @ss_domain_test_case
@@ -125,8 +125,8 @@ class CTCSkipRemoverTest(LunaSSGatewareTestCase):
 
         # Once it does go high, it should be accompanied by valid input data.
         self.assertEqual((yield source.valid), 1)
-        self.assertEqual((yield source.data), 0xAABBCCDD)
-        self.assertEqual((yield source.ctrl), 0)
+        self.assertEqual((yield source.p.data), 0xAABBCCDD)
+        self.assertEqual((yield source.p.ctrl), 0)
         yield from self.provide_input(0x1122333C, 0b0001)
 
         # If data with SKPs were provided, our output should be invalid, until we
@@ -135,9 +135,9 @@ class CTCSkipRemoverTest(LunaSSGatewareTestCase):
 
         # Once we do, we should see a copy of our data without the SKPs included.
         yield from self.provide_input(0x44556677, 0b0000)
-        self.assertEqual((yield source.data), 0x33556677)
-        self.assertEqual((yield source.ctrl), 0)
+        self.assertEqual((yield source.p.data), 0x33556677)
+        self.assertEqual((yield source.p.ctrl), 0)
         yield
-        self.assertEqual((yield source.data), 0x66771122)
-        self.assertEqual((yield source.ctrl), 0b0)
+        self.assertEqual((yield source.p.data), 0x66771122)
+        self.assertEqual((yield source.p.ctrl), 0b0)
 

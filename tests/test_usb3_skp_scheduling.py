@@ -12,9 +12,11 @@ inside a packet.
 import unittest
 
 from amaranth import *
+from amaranth.lib import stream
 from amaranth.sim import Simulator
 
-from luna.gateware.usb.stream                import SuperSpeedStreamArbiter, USBRawSuperSpeedStream
+from luna.gateware.usb.stream                import SuperSpeedStreamArbiter, USBRawSuperSpeedPayload
+from luna.gateware.stream                    import stream_eq
 from luna.gateware.usb.usb3.physical.ctc     import CTCSkipInserter
 from luna.gateware.usb.usb3.physical.coding  import SKP, IDL
 
@@ -25,9 +27,10 @@ IDL_WORD = IDL.value
 class _Bench(Elaboratable):
     def __init__(self, pause):
         self.pause    = pause
-        self.packets  = USBRawSuperSpeedStream()  # data packets (DPH + DPP)
-        self.commands = USBRawSuperSpeedStream()  # link commands (higher priority)
-        self.output   = USBRawSuperSpeedStream()
+        raw = stream.Signature(USBRawSuperSpeedPayload())
+        self.packets  = raw.create()  # data packets (DPH + DPP)
+        self.commands = raw.create()  # link commands (higher priority)
+        self.output   = raw.create()
         self.pending  = Signal(range(16))
 
     def elaborate(self, platform):
@@ -38,17 +41,17 @@ class _Bench(Elaboratable):
         arbiter.add_stream(self.packets)
         with m.If(arbiter.idle):
             m.d.comb += [
-                ctc.sink.valid.eq(1), ctc.sink.data.eq(IDL_WORD), ctc.sink.ctrl.eq(IDL.ctrl),
+                ctc.sink.valid.eq(1), ctc.sink.p.data.eq(IDL_WORD), ctc.sink.p.ctrl.eq(IDL.ctrl),
                 ctc.can_send_skip.eq(1),
             ]
         with m.Else():
             # As USB3PhysicalLayer: every word is sent (a stream-switch cycle sends the sources'
             # idle-default data: logical idle).
-            m.d.comb += [ctc.sink.stream_eq(arbiter.source, omit={'valid'}), ctc.sink.valid.eq(1)]
+            m.d.comb += [ctc.sink.payload.eq(arbiter.source.payload), arbiter.source.ready.eq(ctc.sink.ready), ctc.sink.valid.eq(1)]
         m.d.comb += [
             ctc.sink.ready      .eq(1),
             arbiter.source.ready.eq(1),
-            self.output         .stream_eq(ctc.source),
+            *stream_eq(self.output, ctc.source),
             ctc.source.ready    .eq(1),
         ]
         if self.pause:
@@ -69,17 +72,17 @@ def simulate(pause, cycles=40000, packet_words=266, command_every=97):
             # accepted, no gap inside a packet.
             # (Sources drive zero, i.e. logical idle, when not valid: as LUNA's do.)
             ctx.set(dut.packets.valid, gap == 0)
-            ctx.set(dut.packets.data, (0x10000000 | packet_pos) if gap == 0 else 0)
-            ctx.set(dut.packets.ctrl, 0)
+            ctx.set(dut.packets.p.data, (0x10000000 | packet_pos) if gap == 0 else 0)
+            ctx.set(dut.packets.p.ctrl, 0)
             # Link command source: 2 words, 0x2_xxx.
             if command_pos is None and cycle % command_every == 0:
                 command_pos = 0
             ctx.set(dut.commands.valid, command_pos is not None)
-            ctx.set(dut.commands.data, (0x20000000 | command_pos) if command_pos is not None else 0)
-            ctx.set(dut.commands.ctrl, 0)
+            ctx.set(dut.commands.p.data, (0x20000000 | command_pos) if command_pos is not None else 0)
+            ctx.set(dut.commands.p.ctrl, 0)
             packets_ready  = ctx.get(dut.packets.ready)
             commands_ready = ctx.get(dut.commands.ready)
-            out.append(ctx.get(dut.output.data))
+            out.append(ctx.get(dut.output.p.data))
             await ctx.tick("ss")
             if gap:
                 gap -= 1

@@ -7,10 +7,9 @@
 """ Core stream definitions. """
 
 from amaranth          import Elaboratable, Signal, Module, DomainRenamer, unsigned
-from amaranth.lib        import stream, wiring
+from amaranth.lib        import data, stream, wiring
 from amaranth.lib.wiring import In, Out
 
-from ..stream          import StreamInterface
 from ..stream.arbiter  import StreamArbiter
 from ..stream.future   import Packet
 
@@ -173,82 +172,29 @@ class USBOutStreamBoundaryDetector(wiring.Component):
         return m
 
 
-class USBRawSuperSpeedStream(StreamInterface):
-    """ Variant of LUNA's StreamInterface optimized for carrying raw USB3 data.
+class USBRawSuperSpeedPayload(data.StructLayout):
+    """ Payload of a raw SuperSpeed stream: a word of symbols, as carried between the PHY and the link layer.
 
-    Low-level USB3 data-streams consist of both data bytes ("data") and control flags,
-    which differentiate standard data bytes from data bytes used for control.
-
-    This variant comes implicitly with the relevant control flags; and is sized to allow
-    gearing that makes USB3's high-speed signals manageable.
+    Each symbol is a byte of ``data`` and a ``ctrl`` bit, which is set when the byte is a control
+    (K) symbol rather than data; symbols are least significant first. The default of four symbols
+    a word allows the gearing that makes USB3's high-speed signals manageable.
 
     Parameters
     ----------
     payload_words: int
-        The number of payload words (1 byte data, 1 bit control) to include in the current stream.
+        The number of symbols in each word.
     """
 
-    class Signature(StreamInterface.Signature):
-        """ Signature of a :class:`USBRawSuperSpeedStream`, from the originator's point of view. """
-
-        def __init__(self, *, payload_words=4):
-            super().__init__(payload_width=8 * payload_words, extra_fields=[('ctrl', payload_words)])
-
-        def create(self, *, path=None, src_loc_at=0):
-            return USBRawSuperSpeedStream(signature=self, path=path, src_loc_at=1 + src_loc_at)
-
-
-    def __init__(self, payload_words=4, *, signature=None, path=None, src_loc_at=0):
-        if signature is None:
-            signature = self.Signature(payload_words=payload_words)
-        super().__init__(signature=signature, path=path, src_loc_at=1 + src_loc_at)
-
-
-    def stream_eq(self, interface, *, endian_swap=False, omit=None, **kwargs):
-        """ Extend the global ``stream_eq`` operator to swap endianness. """
-
-        # If we're not performing an endian swap, delegate directly to our parent. (Explicitly: when
-        # called on a flipped interface, ``self`` is the flipped interface, which ``super()`` rejects.)
-        if endian_swap == False:
-            return StreamInterface.stream_eq(self, interface, omit=omit, **kwargs)
-
-        # Otherwise, perform our full endian swap.
-
-        if omit is None:
-            omit = []
-
-        # Add ``data`` and ``ctrl`` to the list of fields to omit, as we'll
-        # create those connection operations ourselves.
-        omit = [*omit, 'code', 'data']
-
-        # Gather the operations used to perform the basic ``stream_eq``...
-        operations = StreamInterface.stream_eq(self, interface, omit=omit, **kwargs)
-
-        # ... and then add the operations necessary to connect our data/ctrl,
-        # with endianness swaps.
-        payload_words = len(self.ctrl)
-        for i in range(payload_words):
-
-            # Figure out what word we want to grab from, on the RHS.
-            # It only matters that this is the word opposite of the word we're reading in the LHS.
-            rhs_word_index = (payload_words - i) -1
-
-            # Create the operations necessary to perform our assignment with our endian swap...
-            endian_swap_operations = [
-                self.data.word_select(i, 8)  .eq(interface.data.word_select(rhs_word_index, 8)),
-                self.ctrl[i]                 .eq(interface.ctrl[rhs_word_index])
-            ]
-
-            #... and add it to our overall list of operations.
-            operations.extend(endian_swap_operations)
-
-
-        return operations
+    def __init__(self, payload_words=4):
+        super().__init__({
+            "data": unsigned(8 * payload_words),
+            "ctrl": unsigned(payload_words),
+        })
 
 
 
 class SuperSpeedStreamArbiter(StreamArbiter):
-    """ Convenience variant of our StreamArbiter that operates SuperSpeed streams in the ``ss`` domain. """
+    """ Convenience variant of our StreamArbiter that operates on raw SuperSpeed streams in the ``ss`` domain. """
 
     def __init__(self):
-        super().__init__(stream_type=USBRawSuperSpeedStream, domain="ss")
+        super().__init__(stream.Signature(USBRawSuperSpeedPayload()), domain="ss")

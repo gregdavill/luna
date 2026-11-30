@@ -9,16 +9,17 @@ even though the packet stream is valid in the gaps between commands. Bursts are 
 import unittest
 
 from amaranth import *
+from amaranth.lib import stream
 from amaranth.sim import Simulator
 
-from luna.gateware.usb.stream import SuperSpeedStreamArbiter, USBRawSuperSpeedStream
+from luna.gateware.usb.stream import SuperSpeedStreamArbiter, USBRawSuperSpeedPayload
 
 
 class _Bench(Elaboratable):
     def __init__(self, use_hold):
         self.use_hold = use_hold
-        self.commands = USBRawSuperSpeedStream()
-        self.packets  = USBRawSuperSpeedStream()
+        self.commands = stream.Signature(USBRawSuperSpeedPayload()).create()
+        self.packets  = stream.Signature(USBRawSuperSpeedPayload()).create()
         self.pending  = Signal()
         self.arbiter  = SuperSpeedStreamArbiter()
 
@@ -45,18 +46,18 @@ def simulate(use_hold, packets=12, packet_words=266, commands_per_packet=2):
             # Command source: 2 words per command, then 1 idle cycle (as LinkCommandGenerator).
             command_valid = commands_owed > 0 and command_gap == 0
             ctx.set(dut.commands.valid, command_valid)
-            ctx.set(dut.commands.data, (0x20000000 | command_word) if command_valid else 0)
+            ctx.set(dut.commands.p.data, (0x20000000 | command_word) if command_valid else 0)
             ctx.set(dut.pending, commands_owed > 0)
             # Packet source: always valid; no gap inside a packet, 1-cycle gap between packets.
             packet_valid = packet < packets and word >= 0
             ctx.set(dut.packets.valid, packet_valid)
-            ctx.set(dut.packets.data, (0x10000000 | word) if packet_valid else 0)
+            ctx.set(dut.packets.p.data, (0x10000000 | word) if packet_valid else 0)
             commands_ready = ctx.get(dut.commands.ready)
             packets_ready  = ctx.get(dut.packets.ready)
             # The output is transmitted even when not valid (USB3 link layer): it must then be idle
             # (all-zero), never a held stream's word.
-            if not ctx.get(dut.arbiter.source.valid) and ctx.get(dut.arbiter.source.data):
-                trace.append(("leak", ctx.get(dut.arbiter.source.data)))
+            if not ctx.get(dut.arbiter.source.valid) and ctx.get(dut.arbiter.source.p.data):
+                trace.append(("leak", ctx.get(dut.arbiter.source.p.data)))
             await ctx.tick("ss")
             if command_gap:
                 command_gap -= 1
