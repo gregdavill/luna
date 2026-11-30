@@ -5,9 +5,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """ Header Packet data interfacing definitions."""
 
-import operator
-import functools
-
 from enum import IntEnum
 
 from amaranth           import *
@@ -168,9 +165,9 @@ class HeaderQueueDemultiplexer(wiring.Component):
                 consumer.payload .eq(self.sink.payload),
             ]
 
-        # OR together all of the ``ready`` signals to produce our multiplex'd ready.
-        sink_ready = functools.reduce(operator.__or__, (c.ready for c in self._consumers))
-        m.d.comb += self.sink.ready.eq(sink_ready)
+        # OR together all of the ``ready`` signals to produce our multiplex'd ready. (With no
+        # consumers, nothing accepts a header.)
+        m.d.comb += self.sink.ready.eq(Cat(consumer.ready for consumer in self._consumers).any())
 
 
         return m
