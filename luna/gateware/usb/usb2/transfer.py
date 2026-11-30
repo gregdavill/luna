@@ -15,7 +15,7 @@ from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from .packet             import HandshakeExchangeInterface, TokenDetectorInterface
-from ...stream.future    import Packet
+from ...stream           import Packet
 
 class USBInTransferManager(wiring.Component):
     """ Sequencer that converts a long data stream (a USB *transfer*) into a burst of USB packets.
@@ -30,7 +30,7 @@ class USBInTransferManager(wiring.Component):
         This is typically equivalent to the relevant endpoint being addressed by the host.
 
     transfer_stream: amaranth.lib.stream.Interface, input stream
-        Input stream, of :class:`~luna.gateware.stream.future.Packet` payloads; accepts transfer data
+        Input stream, of :class:`~luna.gateware.stream.Packet` payloads; accepts transfer data
         to be sent on the endpoint. This stream represents a USB transfer, and can be as long as is
         desired; and will be sent in max-packet-size chunks.
 

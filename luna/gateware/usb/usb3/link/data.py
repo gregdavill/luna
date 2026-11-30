@@ -17,8 +17,7 @@ from .header           import HeaderPacket, HeaderQueue
 
 from ..physical.coding import SHP, SDP, EPF, stream_matches_symbols
 from ...stream         import USBRawSuperSpeedPayload
-from ....stream        import stream_eq
-from ....stream.future import Packet
+from ....stream        import stream_eq, Packet
 
 
 class DataHeaderPacket(HeaderPacket):
@@ -73,7 +72,7 @@ class DataPacketReceiver(wiring.Component):
     new_header: Signal(), output
         Strobe; indicates that :attr:``header`` has been updated.
     source: amaranth.lib.stream.Interface, output stream
-        A stream carrying the data received, as :class:`~luna.gateware.stream.future.Packet` payloads
+        A stream carrying the data received, as :class:`~luna.gateware.stream.Packet` payloads
         with a 4-bit ``mask`` of the valid bytes of each word. Note that the data is not fully validated until
         the packet has been fully received; so this cannot be assumed
 

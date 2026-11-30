@@ -10,7 +10,7 @@ from amaranth                          import Elaboratable, Module, Signal, unsi
 from amaranth.lib                      import stream, wiring
 from amaranth.lib.wiring               import In, Out, connect, flipped
 
-from ...stream.future                  import Packet
+from ...stream                         import Packet
 from ..usb2.device                     import USBDevice
 from ..usb2.request                    import USBRequestHandler, StallOnlyRequestHandler
 from ..usb2.endpoints.stream           import USBStreamInEndpoint, USBStreamOutEndpoint
@@ -73,7 +73,7 @@ class USBSerialDevice(wiring.Component):
         When asserted, the USB-to-serial device will be presented to the host
         and allowed to communicate.
     rx: amaranth.lib.stream.Interface, output stream
-        A stream carrying data received from the host, as :class:`~luna.gateware.stream.future.Packet`
+        A stream carrying data received from the host, as :class:`~luna.gateware.stream.Packet`
         payloads (see :class:`USBStreamOutEndpoint`).
     tx: amaranth.lib.stream.Interface, input stream
         A stream carrying data to be transmitted to the host, as Packet payloads (see

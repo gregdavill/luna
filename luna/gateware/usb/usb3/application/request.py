@@ -10,8 +10,7 @@ from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ...request             import SetupPacket
-from ....stream             import stream_eq
-from ....stream.future      import Packet
+from ....stream             import stream_eq, Packet
 from ..protocol.transaction import HandshakeGeneratorInterface, HandshakeReceiverInterface
 from ..protocol.data        import DataHeaderPacket
 

@@ -16,7 +16,7 @@ from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ..endpoint     import EndpointInterface
 from ...stream      import USBOutStreamBoundaryDetector
-from ....stream.future import Packet
+from ....stream        import Packet
 from ..transfer     import USBInTransferManager
 from ....memory     import TransactionalizedFIFO
 from ....utils          import unflipped
@@ -46,7 +46,7 @@ class USBStreamInEndpoint(wiring.Component):
     Attributes
     ----------
     stream: amaranth.lib.stream.Interface, input stream
-        The data we'll transmit to the host, as :class:`~luna.gateware.stream.future.Packet` payloads
+        The data we'll transmit to the host, as :class:`~luna.gateware.stream.Packet` payloads
         (``data``; ``last`` ends a transfer; ``first`` is ignored).
 
     flush: Signal(), input
@@ -165,7 +165,7 @@ class USBMultibyteStreamInEndpoint(wiring.Component):
     Attributes
     ----------
     stream: amaranth.lib.stream.Interface, input stream
-        The data we'll transmit to the host, as :class:`~luna.gateware.stream.future.Packet` payloads
+        The data we'll transmit to the host, as :class:`~luna.gateware.stream.Packet` payloads
         of ``byte_width`` bytes.
     interface: EndpointInterface
         Communications link to our USB device.
@@ -318,7 +318,7 @@ class USBStreamOutEndpoint(wiring.Component):
     Attributes
     ----------
     stream: amaranth.lib.stream.Interface, output stream
-        The data we've received from the host, as :class:`~luna.gateware.stream.future.Packet`
+        The data we've received from the host, as :class:`~luna.gateware.stream.Packet`
         payloads. ``first``
         is asserted with the first byte of each transfer, and ``last`` with the last byte of a short
         packet, which ends a transfer. A transfer that ends on a packet boundary ends with a

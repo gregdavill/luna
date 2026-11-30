@@ -10,7 +10,7 @@ from amaranth            import Array, Const, DomainRenamer, Elaboratable, Modul
 from amaranth.lib.memory import Memory
 from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
-from .future             import Packet
+from .                   import Packet
 
 
 class ConstantStreamGenerator(wiring.Component):
@@ -35,7 +35,7 @@ class ConstantStreamGenerator(wiring.Component):
         Only present if the `max_length_width` parameter is provided on creation.
 
     stream: amaranth.lib.stream.Interface, output stream
-        The generated stream, of :class:`~luna.gateware.stream.future.Packet` payloads: ``data``,
+        The generated stream, of :class:`~luna.gateware.stream.Packet` payloads: ``data``,
         and ``first`` and ``last`` marking its first and last words; with ``mask``, a ``mask`` of
         the valid bytes of each word (all of them but in the last).
 

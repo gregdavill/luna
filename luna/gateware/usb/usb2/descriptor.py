@@ -15,8 +15,7 @@ from amaranth.lib.memory                     import Memory
 from usb_protocol.emitters.descriptors       import DeviceDescriptorCollection
 from usb_protocol.types.descriptors.standard import StandardDescriptorNumbers
 
-from ...stream                               import stream_eq
-from ...stream.future                        import Packet
+from ...stream                               import stream_eq, Packet
 from ...stream.generator                     import ConstantStreamGenerator
 from ...utils.bus                            import OneHotMultiplexer
 

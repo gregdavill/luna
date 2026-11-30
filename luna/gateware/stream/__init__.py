@@ -1,14 +1,18 @@
 #
 # This file is part of LUNA.
 #
-# Copyright (c) 2020 Great Scott Gadgets <info@greatscottgadgets.com>
+# Copyright (c) 2020-2025 Great Scott Gadgets <info@greatscottgadgets.com>
 # SPDX-License-Identifier: BSD-3-Clause
 
-""" Core stream definitions. """
+""" Core stream definitions.
 
-from amaranth          import Elaboratable, Signal, Module
-from amaranth.hdl      import Const
-from amaranth.lib      import wiring
+LUNA's streams are Amaranth streams (``amaranth.lib.stream``). Packetized streams carry
+:class:`Packet` payloads, which mark the first and last data of each packet beside the data.
+"""
+
+from amaranth            import *
+from amaranth.hdl        import Const
+from amaranth.lib        import data, stream, wiring
 from amaranth.lib.wiring import In, Out
 
 
@@ -31,140 +35,102 @@ def stream_eq(sink, source, *, ready=True):
     return statements
 
 
-class StreamInterface(wiring.PureInterface):
-    """ Simple interface implementing a unidirectional data stream.
-
-    This class is similar to LiteX's streams; but instances may be optimized for
-    interaction with USB PHYs. Accordingly, some uses may add restrictions; this
-    is typically indicated by subclassing this interface.
-
-    Directions are given from the originator's point of view.
-
-    Attributes
-    -----------
-    valid: Signal(), from originator
-        Indicates that the current payload bytes are valid pieces of the current transaction.
-    first: Signal(), from originator
-        Indicates that the payload byte is the first byte of a new packet.
-    last: Signal(), from originator
-        Indicates that the payload byte is the last byte of the current packet.
-    payload: Signal(payload_width), from originator
-        The data payload to be transmitted.
-
-    ready: Signal(), from receiver
-        Indicates that the receiver will accept the payload byte at the next active
-        clock edge. Can be de-asserted to put backpressure on the transmitter.
+class Packet(data.StructLayout):
+    """ Payload shape for a packetized stream.
 
     Parameters
     ----------
-    payload_width: int
-        The width of the stream's payload, in bits.
-    valid_width: int
-        The width of the stream's ``valid`` signal.
-    extra_fields: list of tuples, optional
-        A flat (non-nested) list of (name, width) tuples indicating any extra fields present,
-        all driven by the originator.
-    signature: StreamInterface.Signature, optional
-        The signature of the interface; replaces the parameters above.
+    data_layout: shape-like
+        The shape of the data carried by each transfer.
+    first: bool
+        Whether the payload has a ``first`` flag, asserted with the first data of a packet.
+    last: bool
+        Whether the payload has a ``last`` flag, asserted with the last data of a packet.
+    end: bool
+        Whether the payload has an ``end`` flag, asserted on a transfer of its own (whose data isn't
+        valid) that ends a packet whose last data couldn't be flagged as it was sent; e.g. a USB
+        transfer that ends with a zero-length packet.
+    mask: int, optional
+        If given, the payload has a ``mask`` with that many bits, each set when the corresponding lane
+        (an equal share of ``data``, least significant first) carries valid data.
+
+    The fields are ``first``, ``last``, ``data``, ``end`` and ``mask``, in that order, least significant
+    first; those not requested are omitted.
     """
 
-    class Signature(wiring.Signature):
-        """ Signature of a :class:`StreamInterface`, from the originator's point of view. """
-
-        def __init__(self, *, payload_width=8, valid_width=1, extra_fields=()):
-            self._extra_fields = tuple((name, width) for name, width in extra_fields)
-            super().__init__({
-                "valid":    Out(valid_width),
-                "ready":    In(1),
-
-                "first":    Out(1),
-                "last":     Out(1),
-
-                "payload":  Out(payload_width),
-                **{name: Out(width) for name, width in self._extra_fields},
-            })
-
-        @property
-        def extra_fields(self):
-            return self._extra_fields
-
-        def __eq__(self, other):
-            return type(other) is type(self) and other.members == self.members
-
-        def create(self, *, path=None, src_loc_at=0):
-            return StreamInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
+    def __init__(self, data_layout, first=True, last=True, *, end=False, mask=None):
+        layout = (first and { "first": unsigned(1) } or {}) \
+               | (last  and { "last":  unsigned(1) } or {})
+        layout = layout | { "data": data_layout }
+        if end:
+            layout["end"] = unsigned(1)
+        if mask is not None:
+            layout["mask"] = unsigned(mask)
+        super().__init__(layout)
 
 
-    def __init__(self, payload_width=8, valid_width=1, extra_fields=None, *,
-                 signature=None, path=None, src_loc_at=0):
-        """
-        Parameter:
-            payload_width -- The width of the payload packets.
-        """
+class EndOnIdle(wiring.Component):
+    """ Ends each burst of a packetized stream: adds an ``end`` transfer when the stream pauses after
+    data that no ``last`` or ``end`` has ended.
 
-        if signature is None:
-            signature = StreamInterface.Signature(payload_width=payload_width, valid_width=valid_width,
-                extra_fields=extra_fields or ())
+    For a stream into an IN endpoint built with ``end=True``, whose data shouldn't wait for more: a
+    serial port's, for instance, which the host reads with transfers longer than the data. On the
+    ``end``, the endpoint ends its transfer, with a short packet or a ZLP after a full one; so each
+    burst reaches the host when it pauses, without the producer knowing which of its data is last.
 
-        # ... store the names of our extra fields...
-        self._extra_fields = [name for name, _ in signature.extra_fields]
+    Transfers pass through unchanged, without delay. The added ``end`` transfer (``first``,
+    ``last``, ``data`` and ``mask`` clear) is held until it's taken, and the sink waits meanwhile.
 
-        # ... and create our basic stream.
-        super().__init__(signature, path=path, src_loc_at=1 + src_loc_at)
+    Attributes
+    ----------
+    sink: amaranth.lib.stream.Interface, input stream
+        The stream, of :class:`Packet` payloads with ``end``.
+    source: amaranth.lib.stream.Interface, output stream
+        The same stream, with the ``end`` transfers added.
 
+    Parameters
+    ----------
+    data_layout: shape-like
+        The shape of the data carried by each transfer.
+    mask: int, optional
+        The width of the payloads' lane ``mask``, if they have one.
+    domain: str
+        The clock domain of the streams.
+    """
 
-    @property
-    def data(self):
-        """ Semantic alias for :attr:``payload``.
+    def __init__(self, data_layout=unsigned(8), *, mask=None, domain="sync"):
+        self._domain = domain
+        layout = Packet(data_layout, end=True, mask=mask)
+        super().__init__({
+            "sink":   In(stream.Signature(layout)),
+            "source": Out(stream.Signature(layout)),
+        })
 
-        In some cases, this makes more sense to write; so we'll allow either.
-        Individual sections of the code base should stick to one or the other (please).
-        """
-        return self.payload
+    def elaborate(self, platform):
+        m = Module()
+        sync = m.d[self._domain]
 
+        unended = Signal()   # Data has passed that no `last` or `end` has ended yet.
+        ending  = Signal()   # An `end` transfer is being offered.
 
-    def attach(self, interface, omit=None):
-        # Create lists of fields to be copied -to- the interface (RHS fields),
-        # and lists of fields to be copied -from- the interface (LHS fields).
-        rhs_fields = ['valid', 'first', 'last', 'payload', *self._extra_fields]
-        lhs_fields = ['ready']
-        assignments = []
+        with m.If(ending):
+            m.d.comb += [
+                self.source.valid  .eq(1),
+                self.source.p.end  .eq(1),
+            ]
+            with m.If(self.source.ready):
+                sync += [ending.eq(0), unended.eq(0)]
+        with m.Else():
+            m.d.comb += [
+                self.source.valid  .eq(self.sink.valid),
+                self.source.payload.eq(self.sink.payload),
+                self.sink.ready    .eq(self.source.ready),
+            ]
+            with m.If(self.sink.valid & self.source.ready):
+                sync += unended.eq(~(self.sink.p.last | self.sink.p.end))
+            # Nothing offered: the stream has paused. (We only start offering on a cycle where we
+            # offer nothing, so nothing offered is withdrawn.)
+            with m.Elif(~self.sink.valid & unended):
+                sync += ending.eq(1)
 
-        if omit:
-            rhs_fields = [field for field in rhs_fields if field not in omit]
-            lhs_fields = [field for field in lhs_fields if field not in omit]
-
-
-        # Create each of our assignments.
-        for field in rhs_fields:
-            assignment = getattr(interface, field).eq(getattr(self, field))
-            assignments.append(assignment)
-        for field in lhs_fields:
-            assignment = getattr(self, field).eq(getattr(interface, field))
-            assignments.append(assignment)
-
-        return assignments
-
-    def connect(self, interface, omit=None):
-        return self.attach(interface, omit=omit)
-
-
-    def stream_eq(self, interface, *, omit=None):
-        """ A hopefully more clear version of .connect() that more clearly indicates data_flow direction.
-
-        This will either solve a common footgun or introduce a new one. We'll see and adapt accordingly.
-        """
-        return interface.attach(self, omit=omit)
-
-
-    def tap(self, interface, *, tap_ready=False, **kwargs):
-        """ Simple extension to stream_eq() that captures a read-only view of the stream.
-
-        This connects all signals from ``interface`` to their equivalents in this stream.
-        """
-        core = self.stream_eq(interface, omit={"ready"}, **kwargs)
-
-        if tap_ready:
-            core.append(self.ready.eq(interface.ready))
-
-        return core
+        return m

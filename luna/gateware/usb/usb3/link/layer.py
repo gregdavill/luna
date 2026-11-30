@@ -13,8 +13,7 @@ from amaranth.lib.wiring import In, Out
 
 from ....interface.pipe import TXDeemphMode
 from ...stream          import USBRawSuperSpeedPayload, SuperSpeedStreamArbiter
-from ....stream         import stream_eq
-from ....stream.future  import Packet
+from ....stream         import stream_eq, Packet
 from ..physical.coding  import IDL
 
 from .idle         import IdleHandshakeHandler

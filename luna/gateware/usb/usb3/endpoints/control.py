@@ -12,8 +12,7 @@ from amaranth.lib.wiring import In, Out, connect, flipped
 from usb_protocol.emitters    import DeviceDescriptorCollection
 from usb_protocol.types       import USBRequestType, USBDirection
 
-from ....stream               import stream_eq
-from ....stream.future        import Packet
+from ....stream               import stream_eq, Packet
 from ..protocol.endpoint      import SuperSpeedEndpointInterface
 from ..application.request    import SuperSpeedRequestHandlerInterface, SuperSpeedSetupDecoder
 from ..application.request    import SuperSpeedRequestHandlerMultiplexer, StallOnlyRequestHandler

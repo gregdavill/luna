@@ -15,8 +15,7 @@ from .crc                          import compute_usb_crc5, HeaderPacketCRC, Dat
 from .command                      import LinkCommandDetector
 from ..physical.coding             import SHP, SDP, EPF, END, EDB, get_word_for_symbols
 from ...stream                     import USBRawSuperSpeedPayload
-from ....stream                    import stream_eq
-from ....stream.future             import Packet
+from ....stream                    import stream_eq, Packet
 
 
 

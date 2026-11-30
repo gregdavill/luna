@@ -10,7 +10,7 @@ from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 from usb_protocol.types import USBDirection
 
-from ....stream.future   import Packet
+from ....stream          import Packet
 from ..protocol.endpoint import SuperSpeedEndpointInterface
 from ....memory          import TransactionalizedFIFO
 from ....utils           import unflipped
@@ -27,7 +27,7 @@ class SuperSpeedIsochronousStreamInEndpoint(wiring.Component):
     Attributes
     ----------
     stream: amaranth.lib.stream.Interface, input stream
-        The data to send, as :class:`~luna.gateware.stream.future.Packet` payloads: a word (``mask``
+        The data to send, as :class:`~luna.gateware.stream.Packet` payloads: a word (``mask``
         0b1111) at a time; ``first`` / ``last`` are ignored.
     interface: SuperSpeedEndpointInterface
         To the device's endpoint multiplexer.
@@ -173,7 +173,7 @@ class SuperSpeedIsochronousStreamOutEndpoint(wiring.Component):
     Attributes
     ----------
     stream: amaranth.lib.stream.Interface, output stream
-        The received data, as :class:`~luna.gateware.stream.future.Packet` payloads: words, ``mask``
+        The received data, as :class:`~luna.gateware.stream.Packet` payloads: words, ``mask``
         the bytes in each; ``first`` / ``last`` mark packets.
     interface: SuperSpeedEndpointInterface
     packets: Signal(32), output

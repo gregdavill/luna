@@ -11,7 +11,7 @@ from amaranth.lib                                   import stream
 from amaranth.lib.memory                            import Memory
 from usb_protocol.emitters.descriptors.microsoft10 	import MicrosoftOS10DescriptorCollection
 
-from ....stream.future                             import Packet
+from ....stream                                    import Packet
 
 
 class GetMicrosoftDescriptorHandlerBlock(Elaboratable):

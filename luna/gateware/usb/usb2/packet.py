@@ -16,7 +16,7 @@ from amaranth.lib      import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from .                 import USBSpeed, USBPacketID
-from ...stream.future  import Packet
+from ...stream         import Packet
 from ...interface.utmi import UTMITransmitInterface
 
 #
@@ -1153,7 +1153,7 @@ class USBDataPacketGenerator(wiring.Component):
         Interface to our data CRC generator.
     stream: amaranth.lib.stream.Interface
         Stream input for the raw data to be transmitted, of
-        :class:`~luna.gateware.stream.future.Packet` payloads.
+        :class:`~luna.gateware.stream.Packet` payloads.
     tx: UTMITransmitInterface
         UTMI-subset transmit interface
 

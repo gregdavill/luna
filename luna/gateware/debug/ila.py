@@ -25,7 +25,7 @@ from amaranth.lib.memory import Memory
 from vcd                 import VCDWriter
 from vcd.gtkw            import GTKWSave
 
-from ..stream.future     import Packet
+from ..stream            import Packet
 from ..interface.uart    import UARTMultibyteTransmitter
 from ..interface.spi     import SPIDeviceInterface, SPIBus
 
@@ -350,7 +350,7 @@ class StreamILA(Elaboratable):
         Indicates when sampling is complete and ready to be read.
 
     stream: amaranth.lib.stream.Interface, output stream
-        Stream output for the ILA: the samples, as :class:`~luna.gateware.stream.future.Packet` payloads
+        Stream output for the ILA: the samples, as :class:`~luna.gateware.stream.Packet` payloads
         whose ``first`` and ``last`` mark the first and last samples of the buffer.
 
     Parameters

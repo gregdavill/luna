@@ -25,8 +25,7 @@ from .protocol.endpoint    import SuperSpeedEndpointMultiplexer
 
 # Temporary
 from ..stream              import USBRawSuperSpeedPayload
-from ...stream             import stream_eq
-from ...stream.future      import Packet
+from ...stream             import stream_eq, Packet
 from ...utils              import unflipped
 
 

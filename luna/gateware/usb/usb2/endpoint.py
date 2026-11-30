@@ -16,8 +16,7 @@ from amaranth.lib.wiring import In, Out, connect, flipped
 from .packet          import DataCRCInterface, InterpacketTimerInterface, TokenDetectorInterface
 from .packet          import HandshakeExchangeInterface
 from .request         import ClearEndpointHaltInterface
-from ...stream        import stream_eq
-from ...stream.future import Packet
+from ...stream        import stream_eq, Packet
 from ...utils.bus     import OneHotMultiplexer
 from ...utils         import unflipped
 
@@ -48,7 +47,7 @@ class EndpointInterface(wiring.PureInterface):
         Value for the data PID toggle; 0 indicates we're receiving a DATA0; 1 indicates Data1.
 
     tx: amaranth.lib.stream.Interface, output stream from endpoint
-        Transmit interface for this endpoint, of :class:`~luna.gateware.stream.future.Packet`
+        Transmit interface for this endpoint, of :class:`~luna.gateware.stream.Packet`
         payloads: each packet runs from a ``first`` byte to a ``last`` one, with ``valid`` held
         throughout (a USB transmitter can't pause); ``last`` with ``valid`` but without ``first`` is
         a zero-length packet.

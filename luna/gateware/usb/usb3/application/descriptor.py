@@ -10,8 +10,7 @@ from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 from usb_protocol.emitters.descriptors import DeviceDescriptorCollection
 
-from ....stream                        import stream_eq
-from ....stream.future                 import Packet
+from ....stream                        import stream_eq, Packet
 from ....stream.generator              import ConstantStreamGenerator
 
 
@@ -34,7 +33,7 @@ class GetDescriptorHandler(wiring.Component):
         Strobe that indicates when a descriptor should be transmitted.
 
     tx: amaranth.lib.stream.Interface, output stream
-        Stream that carries our output descriptor data, as :class:`~luna.gateware.stream.future.Packet`
+        Stream that carries our output descriptor data, as :class:`~luna.gateware.stream.Packet`
         payloads with a 4-bit ``mask`` of the valid bytes of each word.
     tx_length: Signal(16), output
         The actual length of the descriptor to be sent. At SuperSpeed, used for header generation.

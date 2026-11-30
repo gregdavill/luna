@@ -20,8 +20,7 @@ from .                   import USBSpeed
 from .packet             import USBTokenDetector, USBDataPacketDeserializer
 from .packet             import DataCRCInterface, USBInterpacketTimer, TokenDetectorInterface
 from .packet             import InterpacketTimerInterface, HandshakeExchangeInterface
-from ...stream           import stream_eq
-from ...stream.future    import Packet
+from ...stream           import stream_eq, Packet
 from ..request           import SetupPacket
 
 

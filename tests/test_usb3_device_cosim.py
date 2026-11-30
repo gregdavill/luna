@@ -20,7 +20,7 @@ from amaranth import *
 from amaranth.sim import Simulator
 
 from amaranth.lib import stream
-from luna.gateware.stream.future import Packet
+from luna.gateware.stream        import Packet
 from luna.gateware.usb.usb3.device import USBSuperSpeedDevice
 from luna.gateware.usb.usb3.link.data import DataHeaderPacket
 from luna.gateware.usb.usb3.link.header import HeaderQueue

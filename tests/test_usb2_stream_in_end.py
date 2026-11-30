@@ -14,7 +14,7 @@ from amaranth.sim import Simulator
 
 from amaranth.lib.wiring import connect
 
-from luna.gateware.stream.future             import EndOnIdle
+from luna.gateware.stream                    import EndOnIdle
 from luna.gateware.usb.usb2.endpoints.stream import USBStreamInEndpoint, USBMultibyteStreamInEndpoint
 
 EP  = 1

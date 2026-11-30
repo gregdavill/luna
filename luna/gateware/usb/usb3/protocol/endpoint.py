@@ -16,8 +16,7 @@ from .transaction import HandshakeGeneratorInterface, HandshakeReceiverInterface
 
 from ..link.data   import DataHeaderPacket
 from ....utils.bus import OneHotMultiplexer
-from ....stream    import stream_eq
-from ....stream.future import Packet
+from ....stream    import stream_eq, Packet
 from ....utils     import unflipped
 
 class SuperSpeedEndpointInterface(wiring.PureInterface):
@@ -29,7 +28,7 @@ class SuperSpeedEndpointInterface(wiring.PureInterface):
     Attributes
     ----------
     rx: amaranth.lib.stream.Interface, input stream to endpoint
-        Receive interface for this endpoint, of :class:`~luna.gateware.stream.future.Packet` payloads
+        Receive interface for this endpoint, of :class:`~luna.gateware.stream.Packet` payloads
         with a 4-bit ``mask`` of the valid bytes of each word. This stream's ``ready`` signal is ignored.
     rx_header: DataHeaderPacket(), input to endpoint
         The header associated with the packet currently being received.

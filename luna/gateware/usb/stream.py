@@ -11,7 +11,7 @@ from amaranth.lib        import data, stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from ..stream.arbiter  import StreamArbiter
-from ..stream.future   import Packet
+from ..stream          import Packet
 
 
 class USBOutStreamBoundaryDetector(wiring.Component):
@@ -29,7 +29,7 @@ class USBOutStreamBoundaryDetector(wiring.Component):
         Asserted while a packet is being received on :attr:``unprocessed_stream``.
     processed_stream: amaranth.lib.stream.Interface, output stream
         The stream produced by this module: the same bytes, a byte behind, as always-ready
-        :class:`~luna.gateware.stream.future.Packet` payloads whose ``first`` and ``last`` mark the
+        :class:`~luna.gateware.stream.Packet` payloads whose ``first`` and ``last`` mark the
         first and last bytes of each packet.
 
     complete_in: Signal(), input, optional

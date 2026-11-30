@@ -16,7 +16,7 @@ from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 from usb_protocol.types import USBDirection
 
-from ....stream.future        import Packet
+from ....stream               import Packet
 from ..protocol.endpoint      import SuperSpeedEndpointInterface
 from ....utils                import unflipped
 
@@ -45,7 +45,7 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
     Attributes
     ----------
     stream: amaranth.lib.stream.Interface, input stream
-        The data we'll transmit to the host, as :class:`~luna.gateware.stream.future.Packet` payloads
+        The data we'll transmit to the host, as :class:`~luna.gateware.stream.Packet` payloads
         with a 4-bit ``mask`` of the valid bytes of each word.
     interface: SuperSpeedEndpointInterface
         Communications link to our USB device.
@@ -454,7 +454,7 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
     Attributes
     ----------
     stream: amaranth.lib.stream.Interface, output stream
-        The data received from the host, as :class:`~luna.gateware.stream.future.Packet` payloads
+        The data received from the host, as :class:`~luna.gateware.stream.Packet` payloads
         with a 4-bit ``mask`` of the valid bytes of each word. ``first`` is asserted with the first word of each packet,
         and ``last`` with the last word of a short packet, which ends a transfer. With ``end``, a
         zero-length packet (which ends a transfer that ends on a packet boundary, or is a transfer

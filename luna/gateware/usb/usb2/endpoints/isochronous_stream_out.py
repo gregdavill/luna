@@ -16,7 +16,7 @@ from amaranth.lib .wiring  import In, Out, connect
 
 from ..endpoint            import EndpointInterface
 from ...stream             import USBOutStreamBoundaryDetector
-from ....stream.future     import Packet
+from ....stream            import Packet
 from ....memory            import TransactionalizedFIFO
 from ....utils             import unflipped
 
