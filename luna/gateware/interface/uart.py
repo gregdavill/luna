@@ -7,10 +7,9 @@
 """ UART interface gateware."""
 
 from amaranth   import Elaboratable, Module, Signal, Cat
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
-from ..stream       import StreamInterface
 
 
 class UARTTransmitter(wiring.Component):
@@ -51,7 +50,7 @@ class UARTTransmitter(wiring.Component):
         super().__init__({
             "tx":       Out(1, init=1),
             "driving":  Out(1),
-            "stream":   In(StreamInterface.Signature()),
+            "stream":   In(stream.Signature(8)),
 
             "idle":     Out(1),
         })
@@ -168,7 +167,7 @@ class UARTMultibyteTransmitter(wiring.Component):
 
         super().__init__({
             "tx":      Out(1, init=1),
-            "stream":  In(StreamInterface.Signature(payload_width=byte_width * 8)),
+            "stream":  In(stream.Signature(byte_width * 8)),
 
             "idle":    Out(1),
         })

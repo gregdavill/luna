@@ -193,13 +193,13 @@ class StreamILATest(LunaGatewareTestCase):
         # Now we want to stream out the samples from the ILA
         yield stream.ready.eq(1)
         yield
-        self.assertEqual((yield stream.first), 1)
+        self.assertEqual((yield stream.p.first), 1)
 
         # Read out data from the stream until it signals completion
         data = []
-        while not (yield stream.last):
+        while not (yield stream.p.last):
             if (yield stream.valid):
-                data.append((yield stream.payload))
+                data.append((yield stream.p.data))
             yield
 
         # Match read data to what should have been sampled

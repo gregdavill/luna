@@ -15,8 +15,8 @@ import subprocess
 
 from abc                 import ABCMeta, abstractmethod
 
-from amaranth            import Cat, DomainRenamer, Elaboratable, Module, Signal
-from amaranth.lib        import wiring
+from amaranth            import Cat, DomainRenamer, Elaboratable, Module, Signal, unsigned
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 from amaranth.lib.wiring import connect, flipped
 from amaranth.lib.cdc    import FFSynchronizer
@@ -25,7 +25,7 @@ from amaranth.lib.memory import Memory
 from vcd                 import VCDWriter
 from vcd.gtkw            import GTKWSave
 
-from ..stream            import StreamInterface
+from ..stream.future     import Packet
 from ..interface.uart    import UARTMultibyteTransmitter
 from ..interface.spi     import SPIDeviceInterface, SPIBus
 
@@ -349,8 +349,9 @@ class StreamILA(Elaboratable):
     complete: Signal(), output
         Indicates when sampling is complete and ready to be read.
 
-    stream: output stream
-        Stream output for the ILA.
+    stream: amaranth.lib.stream.Interface, output stream
+        Stream output for the ILA: the samples, as :class:`~luna.gateware.stream.future.Packet` payloads
+        whose ``first`` and ``last`` mark the first and last samples of the buffer.
 
     Parameters
     ----------
@@ -399,7 +400,7 @@ class StreamILA(Elaboratable):
         #
         # I/O port
         #
-        self.stream  = StreamInterface(payload_width=self.bits_per_sample)
+        self.stream  = stream.Signature(Packet(unsigned(self.bits_per_sample))).create()
         self.trigger = Signal()
 
 
@@ -415,16 +416,20 @@ class StreamILA(Elaboratable):
         if self._o_domain == self.domain:
             in_domain_stream = self.stream
         else:
-            in_domain_stream = StreamInterface(payload_width=self.bits_per_sample)
+            in_domain_stream = stream.Signature(Packet(unsigned(self.bits_per_sample))).create()
 
         # Count where we are in the current transmission.
         current_sample_number = Signal(range(0, ila.sample_depth))
+
+        # Whether the sample being sent is the first.
+        first = Signal()
 
         # Always present the current sample number to our ILA, and the current
         # sample value to the UART.
         m.d.comb += [
             ila.captured_sample_number  .eq(current_sample_number),
-            in_domain_stream.payload    .eq(ila.captured_sample)
+            in_domain_stream.p.data     .eq(ila.captured_sample),
+            in_domain_stream.p.first    .eq(first),
         ]
 
         with m.FSM():
@@ -449,7 +454,7 @@ class StreamILA(Elaboratable):
                 with m.If(self.ila.complete):
                     m.d.sync += [
                         current_sample_number  .eq(0),
-                        in_domain_stream.first      .eq(1)
+                        first                  .eq(1)
                     ]
                     m.next = "SENDING"
 
@@ -463,7 +468,7 @@ class StreamILA(Elaboratable):
                     in_domain_stream.valid  .eq(data_valid),
 
                     # Indicate when we're on the last sample.
-                    in_domain_stream.last   .eq(current_sample_number == (self.sample_depth - 1))
+                    in_domain_stream.p.last .eq(current_sample_number == (self.sample_depth - 1))
                 ]
 
                 # Each time the UART accepts a valid word, move on to the next one.
@@ -472,11 +477,11 @@ class StreamILA(Elaboratable):
                         m.d.sync += [
                             current_sample_number   .eq(current_sample_number + 1),
                             data_valid              .eq(0),
-                            in_domain_stream.first  .eq(0)
+                            first                   .eq(0)
                         ]
 
                         # If this was the last sample, we're done! Move back to idle.
-                        with m.If(in_domain_stream.last):
+                        with m.If(in_domain_stream.p.last):
                             m.next = "IDLE"
                     with m.Else():
                         m.d.sync += data_valid.eq(1)
@@ -486,14 +491,14 @@ class StreamILA(Elaboratable):
         # we'll add some clock-domain crossing hardware.
         if self._o_domain != self.domain:
             in_domain_signals  = Cat(
-                in_domain_stream.first,
-                in_domain_stream.payload,
-                in_domain_stream.last
+                in_domain_stream.p.first,
+                in_domain_stream.p.data,
+                in_domain_stream.p.last
             )
             out_domain_signals = Cat(
-                self.stream.first,
-                self.stream.payload,
-                self.stream.last
+                self.stream.p.first,
+                self.stream.p.data,
+                self.stream.p.last
             )
 
             # Create our async FIFO...
@@ -605,7 +610,9 @@ class AsyncSerialILA(Elaboratable):
             divisor=self.divisor
         )
         m.d.comb +=[
-            uart.stream  .stream_eq(ila.stream),
+            uart.stream.valid    .eq(ila.stream.valid),
+            uart.stream.payload  .eq(ila.stream.p.data),
+            ila.stream.ready     .eq(uart.stream.ready),
             self.tx      .eq(uart.tx)
         ]
 

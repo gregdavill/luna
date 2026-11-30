@@ -30,7 +30,7 @@ class USBIsochronousStreamOutEndpoint(wiring.Component):
 
     Attributes
     ----------
-    stream: StreamInterface, output stream
+    stream: amaranth.lib.stream.Interface, output stream
         Full-featured stream interface that carries the data we've received from the host.
     interface: EndpointInterface
         Communications link to our USB device.
