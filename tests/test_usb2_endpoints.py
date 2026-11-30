@@ -132,18 +132,18 @@ class USBIsochronousStreamOutEndpointTest(LunaUSBGatewareTestCase):
         self.assertEqual((yield consumer.p.last), 0)
         self.assertEqual((yield consumer.ready), 0)
         self.assertEqual((yield consumer.valid), 0)
-        self.assertEqual((yield producer.next), 0)
-        self.assertEqual((yield producer.payload), 0)
         self.assertEqual((yield producer.valid), 0)
+        self.assertEqual((yield producer.payload), 0)
+        self.assertEqual((yield dut.interface.rx_active), 0)
 
         # Once the producer sends the first byte ...
+        yield dut.interface.rx_active.eq(1)
         yield producer.valid.eq(1)
-        yield producer.next.eq(1)
         yield producer.payload.eq(data[0])
         yield
 
         # ... and only the first byte ...
-        yield producer.next.eq(0)
+        yield producer.valid.eq(0)
         yield
 
         # ... we shouldn't see anything in the consumer stream ...
@@ -164,7 +164,7 @@ class USBIsochronousStreamOutEndpointTest(LunaUSBGatewareTestCase):
         self.assertEqual((yield consumer.p.data), 0)
 
         # So let's send the rest of the packet ...
-        yield producer.next.eq(1)
+        yield producer.valid.eq(1)
         clocks = 0
         for byte in data[1:]:
             clocks += 1
@@ -188,8 +188,8 @@ class USBIsochronousStreamOutEndpointTest(LunaUSBGatewareTestCase):
 
         # ... until we finally mark the packet as complete and invalidate the producer stream.
         yield dut.interface.rx_complete.eq(1)
+        yield dut.interface.rx_active.eq(0)
         yield producer.valid.eq(0)
-        yield producer.next.eq(0)
         yield
 
         # After three clock cycles delay our stream goes finally valid ...
@@ -215,8 +215,8 @@ class USBIsochronousStreamOutEndpointTest(LunaUSBGatewareTestCase):
         yield
 
         # ... and everything should be over.
+        self.assertEqual((yield dut.interface.rx_active), 0)
         self.assertEqual((yield producer.valid), 0)
-        self.assertEqual((yield producer.next), 0)
         self.assertEqual((yield consumer.ready), 0)
         self.assertEqual((yield consumer.valid), 0)
         self.assertEqual((yield consumer.p.first), 0)

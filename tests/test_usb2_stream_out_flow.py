@@ -24,13 +24,13 @@ class USBStreamOutEndpointFlowControlTest(LunaUSBGatewareTestCase):
         yield interface.tokenizer.new_token.eq(0)
         yield interface.rx_pid_toggle.eq(toggle)
         yield
-        yield interface.rx.valid.eq(1)
+        yield interface.rx_active.eq(1)
         for byte in data:
-            yield interface.rx.next.eq(1)
+            yield interface.rx.valid.eq(1)
             yield interface.rx.payload.eq(byte)
             yield
-        yield interface.rx.next.eq(0)
         yield interface.rx.valid.eq(0)
+        yield interface.rx_active.eq(0)
         yield interface.rx_complete.eq(1)
         yield
         yield interface.rx_complete.eq(0)

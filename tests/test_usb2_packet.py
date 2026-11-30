@@ -160,17 +160,17 @@ class USBDataPacketReceiverTest(USBPacketizerTest):
         #    0xEB, 0xBC                                      # CRC
 
         # Before we send anything, our stream should be inactive.
-        self.assertEqual((yield stream.valid), 0)
+        self.assertEqual((yield self.dut.stream_active), 0)
 
         # After sending our PID, we shouldn't see our stream be active.
         yield from self.start_packet()
         yield from self.provide_byte(0xc3)
-        self.assertEqual((yield stream.valid), 0)
+        self.assertEqual((yield self.dut.stream_active), 0)
 
         # The stream shouldn't go valid for our first two data bytes, either.
         for b in [0x00, 0x05]:
             yield from self.provide_byte(b)
-            self.assertEqual((yield stream.valid), 0)
+            self.assertEqual((yield self.dut.stream_active), 0)
 
         # Check that our active PID was successfully captured, and our current on
         # hasn't yet been updated.
@@ -179,17 +179,17 @@ class USBDataPacketReceiverTest(USBPacketizerTest):
 
         # The third byte should finally trigger our stream output...
         yield from self.provide_byte(0x08)
-        self.assertEqual((yield stream.valid), 1)
+        self.assertEqual((yield self.dut.stream_active), 1)
 
         # ... and we should see the first byte on our stream.
-        self.assertEqual((yield stream.next),       1)
+        self.assertEqual((yield stream.valid),       1)
         self.assertEqual((yield stream.payload), 0x00)
 
         # If we pause RxValid, we nothing should advance.
         yield self.utmi.rx_valid.eq(0)
 
         yield from self.provide_byte(0x08)
-        self.assertEqual((yield stream.next),       0)
+        self.assertEqual((yield stream.valid),       0)
         self.assertEqual((yield stream.payload), 0x00)
 
         # Resuming should continue our advance...
@@ -200,7 +200,7 @@ class USBDataPacketReceiverTest(USBPacketizerTest):
             yield from self.provide_byte(b)
 
         # ... remaining two bytes behind.
-        self.assertEqual((yield stream.next),       1)
+        self.assertEqual((yield stream.valid),       1)
         self.assertEqual((yield stream.payload), 0x00)
 
 
@@ -210,7 +210,7 @@ class USBDataPacketReceiverTest(USBPacketizerTest):
         yield
 
         # And, since we sent a valid packet, we should see a pulse indicating the packet is valid.
-        self.assertEqual((yield stream.valid),              0)
+        self.assertEqual((yield self.dut.stream_active),              0)
         self.assertEqual((yield self.dut.packet_complete),  1)
 
         # After an inter-packet delay, we should see that we're ready to respond.
@@ -233,7 +233,7 @@ class USBDataPacketReceiverTest(USBPacketizerTest):
         # Send our CRC.
         for b in [0x00, 0x00]:
             yield from self.provide_byte(b)
-            self.assertEqual((yield stream.valid), 0)
+            self.assertEqual((yield self.dut.stream_active), 0)
 
         yield from self.end_packet()
         yield

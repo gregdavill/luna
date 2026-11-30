@@ -6,14 +6,13 @@
 
 """ Core stream definitions. """
 
-from amaranth          import Elaboratable, Signal, Module, DomainRenamer
-from amaranth.lib        import wiring
+from amaranth          import Elaboratable, Signal, Module, DomainRenamer, unsigned
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
-from amaranth.lib      import wiring
-from amaranth.lib.wiring import Out
 
 from ..stream          import StreamInterface
 from ..stream.arbiter  import StreamArbiter
+from ..stream.future   import Packet
 
 
 class USBInStreamInterface(StreamInterface):
@@ -60,87 +59,23 @@ class USBInStreamInterface(StreamInterface):
 
 
 
-class USBOutStreamInterface(wiring.PureInterface):
-    """ Variant of LUNA's StreamInterface optimized for USB OUT receipt.
-
-    This is a heavily simplified version of our StreamInterface, which omits the 'first',
-    'last', and 'ready' signals. Instead, the streamer indicates when data is valid using
-    the 'next' signal; and the receiver must keep time.
-
-    This is selected so the relevant interface can easily be translated to the UTMI receive
-    signals, with the following mappings:
-
-        UTMI      | Stream
-        --------- |-----------
-        rx_active | valid
-        rx_data   | payload
-        rx_valid  | next
-
-    All of its signals are driven by the streamer.
-    """
-
-    class Signature(wiring.Signature):
-        """ Signature of a :class:`USBOutStreamInterface`, from the streamer's point of view. """
-
-        def __init__(self, *, payload_width=8):
-            super().__init__({
-                "valid":    Out(1),
-                "next":     Out(1),
-
-                "payload":  Out(payload_width),
-            })
-
-        def __eq__(self, other):
-            return type(other) is type(self) and other.members == self.members
-
-        def create(self, *, path=None, src_loc_at=0):
-            return USBOutStreamInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
-
-
-    def __init__(self, payload_width=8, *, signature=None, path=None, src_loc_at=0):
-        """
-        Parameter:
-            payload_width -- The width of the payload packets.
-        """
-        if signature is None:
-            signature = self.Signature(payload_width=payload_width)
-        super().__init__(signature, path=path, src_loc_at=1 + src_loc_at)
-
-
-    def bridge_to(self, utmi_rx):
-        """ Generates a list of connections that connect this stream to the provided UTMIReceiveInterface. """
-
-        return [
-            self.valid     .eq(utmi_rx.rx_active),
-            self.next      .eq(utmi_rx.rx_valid),
-            self.data      .eq(utmi_rx.payload)
-        ]
-
-
-    def stream_eq(self, other):
-        """ Generates a list of connections that drive the stream ``other`` from this stream. """
-        return [
-            other.valid    .eq(self.valid),
-            other.next     .eq(self.next),
-            other.payload  .eq(self.payload),
-        ]
-
-
-
-
 class USBOutStreamBoundaryDetector(wiring.Component):
-    """ Gateware that detects USBOutStream packet boundaries, and generates First and Last signals.
+    """ Gateware that detects the packet boundaries of a received USB data stream, and marks them.
 
-    As UTMI/ULPI do not denote the last byte of a packet; this module injects two bytes of delay in
+    As UTMI/ULPI do not denote the last byte of a packet; this module delays the stream by a byte, in
     order to correctly identify the last bytes.
 
     Attributes
     ----------
-    unprocessed_stream: USBOutStreamInterface, input stream
-        The stream to work with; will be processed and then output on :attr:``processed_stream``.
-    processed_stream: USBOutStreamInterface, output stream
-        The stream produced by this module. This stream is two bytes delayed from :attr:``unprocessed_stream``;
-        and in-phase with the :attr::``first`` and :attr::``last`` signals.
+    unprocessed_stream: amaranth.lib.stream.Interface, input stream
+        The bytes received (an always-ready stream, as a data packet receiver's); will be processed
+        and then output on :attr:``processed_stream``.
+    unprocessed_stream_active: Signal(), input
+        Asserted while a packet is being received on :attr:``unprocessed_stream``.
+    processed_stream: amaranth.lib.stream.Interface, output stream
+        The stream produced by this module: the same bytes, a byte behind, as always-ready
+        :class:`~luna.gateware.stream.future.Packet` payloads whose ``first`` and ``last`` mark the
+        first and last bytes of each packet.
 
     complete_in: Signal(), input, optional
         Input that accepts an RxComplete signal. If provided; a delayed version will be produced on
@@ -157,11 +92,6 @@ class USBOutStreamBoundaryDetector(wiring.Component):
         If :attr:``invalid_out`` is provided; this signal provides a delayed version of that signal
         timed so it is strobed after :attr:``processed_stream`` packets complete.
 
-    first: Signal(), output
-        Indicates that the byte present on :attr:``processed_stream`` is the first byte of a packet.
-    last: Signal(), output
-        Indicates that the byte present on :attr:``processed_stream`` is the last byte of a packet.
-
     Parameters
     ----------
     domain: str
@@ -173,17 +103,15 @@ class USBOutStreamBoundaryDetector(wiring.Component):
         self._domain = domain
 
         super().__init__({
-            "unprocessed_stream":  In(USBOutStreamInterface.Signature()),
-            "processed_stream":    Out(USBOutStreamInterface.Signature()),
+            "unprocessed_stream":         In(stream.Signature(8, always_ready=True)),
+            "unprocessed_stream_active":  In(1),
+            "processed_stream":           Out(stream.Signature(Packet(unsigned(8)), always_ready=True)),
 
-            "complete_in":         In(1),
-            "invalid_in":          In(1),
+            "complete_in":                In(1),
+            "invalid_in":                 In(1),
 
-            "complete_out":        Out(1),
-            "invalid_out":         Out(1),
-
-            "first":               Out(1),
-            "last":                Out(1),
+            "complete_out":               Out(1),
+            "invalid_out":                Out(1),
         })
 
 
@@ -205,13 +133,11 @@ class USBOutStreamBoundaryDetector(wiring.Component):
             # WAIT_FOR_FIRST_BYTE -- we're not actively receiving data, yet. Wait for the
             # first byte of a new packet.
             with m.State('WAIT_FOR_FIRST_BYTE'):
-                m.d.usb += out_stream.valid.eq(0)
-
                 m.d.usb += [
                     # We have no data to output, so this can't be our first or last bytes...
-                    self.first       .eq(0),
-                    self.last        .eq(0),
-                    out_stream.next  .eq(0),
+                    out_stream.p.first  .eq(0),
+                    out_stream.p.last   .eq(0),
+                    out_stream.valid    .eq(0),
 
                     # ... and we can't have gotten a complete or invalid strobe that matters to us.
                     buffered_complete     .eq(0),
@@ -221,7 +147,7 @@ class USBOutStreamBoundaryDetector(wiring.Component):
                 ]
 
                 # Once we've received our first byte, buffer it, and mark it as our first byte.
-                with m.If(in_stream.valid & in_stream.next):
+                with m.If(in_stream.valid):
                     m.d.usb += [
                         buffered_byte.eq(in_stream.payload),
                         is_first_byte.eq(1)
@@ -232,10 +158,7 @@ class USBOutStreamBoundaryDetector(wiring.Component):
             # We'll transmit one byte per byte received; ensuring we always retain a single byte --
             # our last byte.
             with m.State('RECEIVE_AND_TRANSMIT'):
-                m.d.usb += [
-                    out_stream.valid  .eq(1),
-                    out_stream.next   .eq(0)
-                ]
+                m.d.usb += out_stream.valid.eq(0)
 
                 # Buffer any complete/invalid signals we get while receiving, so we don't output
                 # them before we finish outputting our processed stream.
@@ -245,14 +168,14 @@ class USBOutStreamBoundaryDetector(wiring.Component):
                 ]
 
                 # If we get a new byte, emit our buffered byte, and store the incoming byte.
-                with m.If(in_stream.valid & in_stream.next):
+                with m.If(in_stream.valid):
                     m.d.usb += [
                         # Output our buffered byte...
-                        out_stream.payload  .eq(buffered_byte),
-                        out_stream.next     .eq(1),
+                        out_stream.p.data   .eq(buffered_byte),
+                        out_stream.valid    .eq(1),
 
                         # indicate whether our current byte was the first byte captured...
-                        self.first          .eq(is_first_byte),
+                        out_stream.p.first  .eq(is_first_byte),
 
                         # ... and store the new, incoming byte.
                         buffered_byte       .eq(in_stream.payload),
@@ -261,25 +184,25 @@ class USBOutStreamBoundaryDetector(wiring.Component):
 
                 # Once we no longer have an active packet, transmit our _last_ byte,
                 # and move back to waiting for an active packet.
-                with m.If(~in_stream.valid):
+                with m.If(~self.unprocessed_stream_active):
                     m.d.usb += [
 
                         # Output our buffered byte...
-                        out_stream.payload  .eq(buffered_byte),
-                        out_stream.next     .eq(1),
-                        self.first          .eq(is_first_byte),
+                        out_stream.p.data   .eq(buffered_byte),
+                        out_stream.valid    .eq(1),
+                        out_stream.p.first  .eq(is_first_byte),
 
                         # ... and indicate that it's the last byte in our stream.
-                        self.last           .eq(1)
+                        out_stream.p.last   .eq(1)
                     ]
                     m.next = 'OUTPUT_STROBES'
 
             with m.State('OUTPUT_STROBES'):
                 m.d.usb += [
                     # We've just finished transmitting our processed stream; so clear our data strobes...
-                    self.first        .eq(0),
-                    self.last         .eq(0),
-                    out_stream.next   .eq(0),
+                    out_stream.p.first  .eq(0),
+                    out_stream.p.last   .eq(0),
+                    out_stream.valid    .eq(0),
 
                     # ... and output our buffered complete/invalid strobes.
                     self.complete_out .eq(buffered_complete),

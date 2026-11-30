@@ -12,11 +12,11 @@ import functools
 
 from amaranth          import Signal, Module, Elaboratable, Cat, Array, Const
 from amaranth.hdl      import ValueLike
-from amaranth.lib      import wiring
+from amaranth.lib      import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from .                 import USBSpeed, USBPacketID
-from ..stream          import USBInStreamInterface, USBOutStreamInterface
+from ..stream          import USBInStreamInterface
 from ...interface.utmi import UTMITransmitInterface
 
 #
@@ -714,8 +714,10 @@ class USBDataPacketReceiver(wiring.Component):
         Connection to the CRC generator.
     timer: InterpacketTimerInterface
         Connection to our interpacket timer.
-    stream: USBOutDataStream, output
-        Stream that carries captured packet data.
+    stream: amaranth.lib.stream.Interface, output stream
+        The bytes captured (always ready).
+    stream_active: Signal(), output
+        Asserted while a packet's data is being captured on :attr:`stream`.
 
     active_pid: Signal(4), output
         The PID of the data currently being received.
@@ -759,7 +761,8 @@ class USBDataPacketReceiver(wiring.Component):
                 "data_crc":       In(DataCRCInterface.Signature()),
                 "timer":          In(InterpacketTimerInterface.Signature()),
             }),
-            "stream":             Out(USBOutStreamInterface.Signature()),
+            "stream":             Out(stream.Signature(8, always_ready=True)),
+            "stream_active":      Out(1),
 
             "active_pid":         Out(4),
 
@@ -814,7 +817,7 @@ class USBDataPacketReceiver(wiring.Component):
             self.crc_mismatch    .eq(0),
         ]
         m.d.comb += [
-            self.stream.next     .eq(0),
+            self.stream.valid    .eq(0),
             self.data_crc.start  .eq(0),
         ]
 
@@ -891,14 +894,14 @@ class USBDataPacketReceiver(wiring.Component):
             # Now that we have more than two bytes captured, we can start emitting bytes.
             # We'll always be emitting bytes that are two old -- so we can stop before our CRC.:
             with m.State("RECEIVE_AND_EMIT"):
-                m.d.comb += self.stream.valid.eq(1)
+                m.d.comb += self.stream_active.eq(1)
 
                 with m.If(self.utmi.rx_valid):
 
                     m.d.comb += [
                         # Emit the current packet...
                         self.stream.payload  .eq(data_pipeline[0:8]),
-                        self.stream.next     .eq(1),
+                        self.stream.valid    .eq(1),
                     ]
 
                     m.d.usb += [

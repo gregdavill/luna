@@ -10,13 +10,13 @@ import functools
 import operator
 
 from amaranth         import Signal, Elaboratable, Module, Cat
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out, connect, flipped
 
 from .packet          import DataCRCInterface, InterpacketTimerInterface, TokenDetectorInterface
 from .packet          import HandshakeExchangeInterface
 from .request         import ClearEndpointHaltInterface
-from ..stream         import USBInStreamInterface, USBOutStreamInterface
+from ..stream         import USBInStreamInterface
 from ...utils.bus     import OneHotMultiplexer
 from ...utils         import unflipped
 
@@ -32,8 +32,10 @@ class EndpointInterface(wiring.PureInterface):
     tokenizer: TokenDetectorInterface, to detector
         Interface to our TokenDetector; notifies us of USB tokens.
 
-    rx: USBOutStreamInterface, input stream to endpoint
-        Receive interface for this endpoint.
+    rx: amaranth.lib.stream.Interface, input stream to endpoint
+        The bytes received for this endpoint (always ready).
+    rx_active: Signal(), input to endpoint
+        Asserted while a packet is being received on :attr:`rx`.
     rx_complete: Signal(), input to endpoint
         Strobe that indicates that the concluding rx-stream was valid (CRC check passed).
     rx_ready_for_response: Signal(), input to endpoint
@@ -123,7 +125,8 @@ class EndpointInterface(wiring.PureInterface):
                 "test_mode_changed":         In(1),
                 "new_test_mode":             In(3),
 
-                "rx":                        Out(USBOutStreamInterface.Signature()),
+                "rx":                        Out(stream.Signature(8, always_ready=True)),
+                "rx_active":                 Out(1),
                 "rx_complete":               Out(1),
                 "rx_ready_for_response":     Out(1),
                 "rx_invalid":                Out(1),
@@ -262,7 +265,9 @@ class USBEndpointMultiplexer(wiring.Component):
                 interface.endpoint_toggle_reset_in  .eq(shared.endpoint_toggle_reset_out),
 
                 # Rx interface.
-                shared.rx                        .stream_eq(interface.rx),
+                interface.rx.valid               .eq(shared.rx.valid),
+                interface.rx.payload             .eq(shared.rx.payload),
+                interface.rx_active              .eq(shared.rx_active),
                 interface.rx_complete            .eq(shared.rx_complete),
                 interface.rx_ready_for_response  .eq(shared.rx_ready_for_response),
                 interface.rx_invalid             .eq(shared.rx_invalid),

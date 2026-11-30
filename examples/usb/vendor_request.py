@@ -48,7 +48,7 @@ class LEDRequestHandler(USBRequestHandler):
                     # the packet; and not just the first one; each byte will
                     # cause an update. This is fun; we can PWM the LEDs with
                     # USB packets. :)
-                    with m.If(interface.rx.valid & interface.rx.next):
+                    with m.If(interface.rx.valid):
                         m.d.usb += leds.eq(interface.rx.payload)
 
                     # Once the receive is complete, respond with an ACK.

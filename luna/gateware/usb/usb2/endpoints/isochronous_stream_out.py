@@ -12,7 +12,7 @@ interfaces to hosts via isochronous pipes.
 
 from amaranth              import *
 from amaranth.lib          import stream, wiring
-from amaranth.lib .wiring  import In, Out
+from amaranth.lib .wiring  import In, Out, connect
 
 from ..endpoint            import EndpointInterface
 from ...stream             import USBOutStreamBoundaryDetector
@@ -82,15 +82,16 @@ class USBIsochronousStreamOutEndpoint(wiring.Component):
         # Create a version of our receive stream that has added `first` and `last` signals, which we'll use
         # internally as our main stream.
         m.submodules.boundary_detector = boundary_detector = USBOutStreamBoundaryDetector()
+        connect(m, interface.rx, boundary_detector.unprocessed_stream)
         m.d.comb += [
-            interface.rx                   .stream_eq(boundary_detector.unprocessed_stream),
-            boundary_detector.complete_in  .eq(interface.rx_complete),
-            boundary_detector.invalid_in   .eq(interface.rx_invalid),
+            boundary_detector.unprocessed_stream_active  .eq(interface.rx_active),
+            boundary_detector.complete_in                .eq(interface.rx_complete),
+            boundary_detector.invalid_in                 .eq(interface.rx_invalid),
         ]
 
         rx       = boundary_detector.processed_stream
-        rx_first = boundary_detector.first
-        rx_last  = boundary_detector.last
+        rx_first = rx.p.first
+        rx_last  = rx.p.last
 
         # Create a Rx FIFO.
         m.submodules.fifo = fifo = TransactionalizedFIFO(width=10, depth=self._buffer_size, name="rx_fifo", domain="usb")
@@ -105,7 +106,7 @@ class USBIsochronousStreamOutEndpoint(wiring.Component):
         sufficient_space         = (fifo.space_available >= self._max_packet_size)
 
         okay_to_receive          = targeting_endpoint & sufficient_space
-        data_is_lost             = okay_to_receive & rx.next & rx.valid & fifo.full
+        data_is_lost             = okay_to_receive & rx.valid & fifo.full
 
         full_packet              = rx_cnt == self._max_packet_size - 1
 
@@ -113,10 +114,10 @@ class USBIsochronousStreamOutEndpoint(wiring.Component):
 
             # We'll always populate our FIFO directly from the receive stream; but we'll also include our
             # "short packet detected" signal, as this indicates that we're detecting the last byte of a transfer.
-            fifo.write_data[0:8] .eq(rx.payload),
+            fifo.write_data[0:8] .eq(rx.p.data),
             fifo.write_data[8]   .eq(rx_last),
             fifo.write_data[9]   .eq(rx_first),
-            fifo.write_en        .eq(okay_to_receive & rx.next & rx.valid),
+            fifo.write_en        .eq(okay_to_receive & rx.valid),
 
             # We'll keep data if our packet finishes with a valid CRC; and discard it otherwise.
             fifo.write_commit    .eq(targeting_endpoint & boundary_detector.complete_out),

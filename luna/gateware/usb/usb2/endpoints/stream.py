@@ -411,15 +411,16 @@ class USBStreamOutEndpoint(wiring.Component):
         # Create a version of our receive stream that has added `first` and `last` signals, which we'll use
         # internally as our main stream.
         m.submodules.boundary_detector = boundary_detector = USBOutStreamBoundaryDetector()
+        connect(m, interface.rx, boundary_detector.unprocessed_stream)
         m.d.comb += [
-            interface.rx                   .stream_eq(boundary_detector.unprocessed_stream),
-            boundary_detector.complete_in  .eq(interface.rx_complete),
-            boundary_detector.invalid_in   .eq(interface.rx_invalid),
+            boundary_detector.unprocessed_stream_active  .eq(interface.rx_active),
+            boundary_detector.complete_in                .eq(interface.rx_complete),
+            boundary_detector.invalid_in                 .eq(interface.rx_invalid),
         ]
 
         rx       = boundary_detector.processed_stream
-        rx_first = boundary_detector.first
-        rx_last  = boundary_detector.last
+        rx_first = rx.p.first
+        rx_last  = rx.p.last
 
         # Create a Rx FIFO.
         # Each entry is a byte and its `last` and `first` flags; with `end`, also an `end` flag.
@@ -447,7 +448,7 @@ class USBStreamOutEndpoint(wiring.Component):
         data_response_requested  = data_response_requested & ~halted
 
         okay_to_receive          = targeting_endpoint & expected_pid_match & space_at_token & ~halted
-        data_is_lost             = okay_to_receive & rx.next & rx.valid & fifo.full
+        data_is_lost             = okay_to_receive & rx.valid & fifo.full
         data_accepted            = okay_to_receive & ~data_is_lost & ~overflow
         should_skip              = targeting_endpoint & ~expected_pid_match
 
@@ -459,7 +460,7 @@ class USBStreamOutEndpoint(wiring.Component):
 
         # We write each byte of an accepted packet to our FIFO, and keep the packet if it finishes
         # with a valid CRC and no overflow.
-        data_write               = okay_to_receive & rx.next & rx.valid & ~fifo.full
+        data_write               = okay_to_receive & rx.valid & ~fifo.full
         write_en                 = data_write
         write_commit             = targeting_endpoint & boundary_detector.complete_out & ~overflow
         last_flag                = rx_last & ~full_packet
@@ -483,7 +484,7 @@ class USBStreamOutEndpoint(wiring.Component):
 
             # We'll always populate our FIFO directly from the receive stream; but we'll also include our
             # "short packet detected" signal, as this indicates that we're detecting the last byte of a transfer.
-            fifo.write_data[0:8] .eq(rx.payload),
+            fifo.write_data[0:8] .eq(rx.p.data),
             fifo.write_data[8]   .eq(last_flag),
             fifo.write_data[9]   .eq(first_flag),
             fifo.write_en        .eq(write_en),
@@ -538,7 +539,7 @@ class USBStreamOutEndpoint(wiring.Component):
             m.d.usb += transfer_active.eq(0)
 
         # Note whether the current packet carries data, from its first byte to the next token.
-        with m.If(interface.rx.valid & interface.rx.next):
+        with m.If(interface.rx.valid):
             m.d.usb += packet_has_data.eq(1)
         with m.Elif(tokenizer.new_token):
             m.d.usb += packet_has_data.eq(0)

@@ -325,7 +325,9 @@ class USBDevice(wiring.Component):
             endpoint_collection.active_address         .eq(address),
 
             # Receive interface.
-            receiver.stream                            .stream_eq(endpoint_collection.rx),
+            endpoint_collection.rx.valid               .eq(receiver.stream.valid),
+            endpoint_collection.rx.payload             .eq(receiver.stream.payload),
+            endpoint_collection.rx_active              .eq(receiver.stream_active),
             endpoint_collection.rx_complete            .eq(receiver.packet_complete),
             endpoint_collection.rx_invalid             .eq(receiver.crc_mismatch),
             endpoint_collection.rx_ready_for_response  .eq(receiver.ready_for_response),

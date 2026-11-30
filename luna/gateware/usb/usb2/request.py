@@ -10,7 +10,7 @@ import functools
 import operator
 
 from amaranth            import Signal, Module, Elaboratable, Cat
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out, connect, flipped
 from ...utils.coding import Encoder
 from ...utils        import unflipped
@@ -20,7 +20,7 @@ from .                   import USBSpeed
 from .packet             import USBTokenDetector, USBDataPacketDeserializer
 from .packet             import DataCRCInterface, USBInterpacketTimer, TokenDetectorInterface
 from .packet             import InterpacketTimerInterface, HandshakeExchangeInterface
-from ..stream            import USBInStreamInterface, USBOutStreamInterface
+from ..stream            import USBInStreamInterface
 from ..request           import SetupPacket
 
 
@@ -106,7 +106,8 @@ class RequestHandlerInterface(wiring.PureInterface):
                 "test_mode_changed":         In(1),
                 "new_test_mode":             In(3),
 
-                "rx":                        Out(USBOutStreamInterface.Signature()),
+                "rx":                        Out(stream.Signature(8, always_ready=True)),
+                "rx_active":                 Out(1),
                 # (Unused.)
                 "rx_expected":               In(1),
                 "rx_ready_for_response":     Out(1),
@@ -416,7 +417,9 @@ class USBRequestHandlerMultiplexer(wiring.Component):
                 interface.active_config          .eq(shared.active_config),
                 interface.speed                  .eq(shared.speed),
 
-                shared.rx                        .stream_eq(interface.rx),
+                interface.rx.valid               .eq(shared.rx.valid),
+                interface.rx.payload             .eq(shared.rx.payload),
+                interface.rx_active              .eq(shared.rx_active),
                 interface.rx_ready_for_response  .eq(shared.rx_ready_for_response),
                 interface.rx_invalid             .eq(shared.rx_invalid),
             ]

@@ -17,7 +17,7 @@ from .packet               import InterpacketTimerInterface, HandshakeExchangeIn
 from .endpoint             import EndpointInterface
 from .request              import USBSetupDecoder, USBRequestHandlerMultiplexer
 from ..request.standard    import StandardRequestHandler
-from ..stream              import USBInStreamInterface, USBOutStreamInterface
+from ..stream              import USBInStreamInterface
 from ...utils               import unflipped
 
 
@@ -252,7 +252,9 @@ class USBControlEndpoint(wiring.Component):
                 # the request handler logic significantly.
                 with m.If(endpoint_targeted & interface.tokenizer.is_out):
                     m.d.comb += [
-                        interface.rx                           .stream_eq(request_handler.rx),
+                        request_handler.rx.valid               .eq(interface.rx.valid),
+                        request_handler.rx.payload             .eq(interface.rx.payload),
+                        request_handler.rx_active              .eq(interface.rx_active),
                         request_handler.rx_ready_for_response  .eq(interface.rx_ready_for_response),
                         request_handler.rx_invalid             .eq(interface.rx_invalid),
                     ]
