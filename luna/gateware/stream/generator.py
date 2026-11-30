@@ -229,10 +229,10 @@ class ConstantStreamGenerator(wiring.Component):
                     rom_read_port.addr  .eq(start_position),
                 ]
 
-                # Latch the maximum length.
-                m.d.sync += [
-                    max_length          .eq(self.max_length),
-                ]
+                # Latch the maximum length, if we have one. (Without one, our maximum is our data
+                # length, a constant.)
+                if self._max_length_width:
+                    m.d.sync += max_length.eq(self.max_length)
 
                 # Once the user requests that we start, move to our stream being valid.
                 with m.If(self.start & (self.max_length > 0)):
