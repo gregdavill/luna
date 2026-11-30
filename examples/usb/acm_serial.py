@@ -6,6 +6,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 from amaranth            import Elaboratable, Module
+from amaranth.lib        import wiring
 
 from luna                import top_level_cli
 from luna.full_devices   import USBSerialDevice
@@ -25,17 +26,11 @@ class USBSerialDeviceExample(Elaboratable):
         m.submodules.usb_serial = usb_serial = \
                 USBSerialDevice(bus=ulpi, idVendor=0x1209, idProduct=0x0001)
 
-        m.d.comb += [
-            # Place the streams into a loopback configuration...
-            usb_serial.tx.payload  .eq(usb_serial.rx.payload),
-            usb_serial.tx.valid    .eq(usb_serial.rx.valid),
-            usb_serial.tx.first    .eq(usb_serial.rx.first),
-            usb_serial.tx.last     .eq(usb_serial.rx.last),
-            usb_serial.rx.ready    .eq(usb_serial.tx.ready),
+        # Place the streams into a loopback configuration...
+        wiring.connect(m, usb_serial.rx, usb_serial.tx)
 
-            # ... and always connect by default.
-            usb_serial.connect     .eq(1)
-        ]
+        # ... and always connect by default.
+        m.d.comb += usb_serial.connect.eq(1)
 
         return m
 

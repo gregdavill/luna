@@ -15,50 +15,6 @@ from ..stream.arbiter  import StreamArbiter
 from ..stream.future   import Packet
 
 
-class USBInStreamInterface(StreamInterface):
-    """ Variant of LUNA's StreamInterface optimized for USB IN transmission.
-
-    This stream interface is nearly identical to StreamInterface, with the following
-    restriction: the `valid` signal _must_ be held high for every packet between `first`
-    and `last`, inclusively.
-
-    This means that the relevant interface can easily be translated to the UTMI transmit
-    signals, with the following mappings:
-
-        Stream  | UTMI
-        --------|-----------
-        valid   | tx_valid
-        payload | tx_data
-        ready   | tx_ready
-    """
-
-    class Signature(StreamInterface.Signature):
-        """ Signature of a :class:`USBInStreamInterface`, from the originator's point of view. """
-
-        def create(self, *, path=None, src_loc_at=0):
-            return USBInStreamInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
-
-
-    def __init__(self, payload_width=8, valid_width=1, extra_fields=None, *,
-                 signature=None, path=None, src_loc_at=0):
-        if signature is None:
-            signature = self.Signature(payload_width=payload_width, valid_width=valid_width,
-                extra_fields=extra_fields or ())
-        super().__init__(signature=signature, path=path, src_loc_at=1 + src_loc_at)
-
-
-    def bridge_to(self, utmi_tx):
-        """ Generates a list of connections that connect this stream to the provided UTMITransmitInterface. """
-
-        return [
-            utmi_tx.valid  .eq(self.valid),
-            utmi_tx.data   .eq(self.payload),
-
-            self.ready     .eq(utmi_tx.ready)
-        ]
-
-
-
 class USBOutStreamBoundaryDetector(wiring.Component):
     """ Gateware that detects the packet boundaries of a received USB data stream, and marks them.
 

@@ -48,7 +48,7 @@ class USBStreamOutEndpointFlowControlTest(LunaUSBGatewareTestCase):
         for _ in range(cycles):
             yield
             if (yield self.dut.stream.valid):
-                received.append((yield self.dut.stream.payload))
+                received.append((yield self.dut.stream.p.data))
         yield self.dut.stream.ready.eq(0)
         return received
 

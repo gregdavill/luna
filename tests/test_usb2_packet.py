@@ -317,9 +317,9 @@ class USBDataPacketGeneratorTest(LunaGatewareTestCase):
         yield dut.data_pid.eq(0)
 
         # Start sending our first byte.
-        yield stream.first.eq(1)
+        yield stream.p.first.eq(1)
         yield stream.valid.eq(1)
-        yield stream.payload.eq(0x00)
+        yield stream.p.data.eq(0x00)
         yield
 
         # Once our first byte has been provided, our transmission should
@@ -333,7 +333,7 @@ class USBDataPacketGeneratorTest(LunaGatewareTestCase):
         self.assertEqual((yield stream.ready), 0)
 
         # Drop our first value back to zero, as it should also work as a strobe.
-        yield stream.first.eq(0)
+        yield stream.p.first.eq(0)
 
         # One cycle later, we should see our first data byte, and our
         # stream should indicate that data was consumed.
@@ -344,13 +344,13 @@ class USBDataPacketGeneratorTest(LunaGatewareTestCase):
         # Provide the remainder of our data, and make sure that our
         # output value mirrors it.
         for datum in [0x05, 0x08, 0x00, 0x00, 0x00, 0x00]:
-            yield stream.payload.eq(datum)
+            yield stream.p.data.eq(datum)
             yield
             self.assertEqual((yield tx.data), datum)
 
         # Finally, provide our last data value.
-        yield stream.payload.eq(0x00)
-        yield stream.last.eq(1)
+        yield stream.p.data.eq(0x00)
+        yield stream.p.last.eq(1)
         yield
 
         # Drop our stream-valid to zero after the last stream byte.
@@ -379,15 +379,15 @@ class USBDataPacketGeneratorTest(LunaGatewareTestCase):
         stream = self.dut.stream
 
         # Request single byte.
-        yield stream.first.eq(1)
-        yield stream.last.eq(1)
+        yield stream.p.first.eq(1)
+        yield stream.p.last.eq(1)
         yield stream.valid.eq(1)
-        yield stream.payload.eq(0xAB)
+        yield stream.p.data.eq(0xAB)
         yield from self.wait_until(stream.ready)
 
         # Drop our last back to zero, immediately.
-        yield stream.last.eq(0)
-        yield stream.first.eq(0)
+        yield stream.p.last.eq(0)
+        yield stream.p.first.eq(0)
         yield stream.valid.eq(0)
 
         yield from self.advance_cycles(10)
@@ -399,13 +399,13 @@ class USBDataPacketGeneratorTest(LunaGatewareTestCase):
         tx     = self.dut.tx
 
         # Request a ZLP.
-        yield stream.first.eq(0)
-        yield stream.last.eq(1)
+        yield stream.p.first.eq(0)
+        yield stream.p.last.eq(1)
         yield stream.valid.eq(1)
         yield
 
         # Drop our last back to zero, immediately.
-        yield stream.last.eq(0)
+        yield stream.p.last.eq(0)
 
         # Once our first byte has been provided, our transmission should
         # start (valid=1), and we should see our data PID.

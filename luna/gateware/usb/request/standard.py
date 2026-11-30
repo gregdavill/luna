@@ -21,7 +21,7 @@ from usb_protocol.emitters  import DeviceDescriptorCollection
 from ..usb2                 import USBSpeed
 from ..usb2.request         import RequestHandlerInterface, USBRequestHandler
 from ..usb2.descriptor      import GetDescriptorHandlerDistributed, GetDescriptorHandlerBlock, GetDescriptorHandlerMux
-from ..stream               import USBInStreamInterface
+from ...stream              import stream_eq
 from ...stream.generator    import StreamSerializer
 from .                      import SetupPacket
 from .control               import ControlRequestHandler
@@ -183,7 +183,7 @@ class StandardRequestHandler(ControlRequestHandler):
 
         # Handler for various small-constant-response requests (GET_CONFIGURATION, GET_STATUS).
         m.submodules.transmitter = transmitter = \
-            StreamSerializer(data_length=2, domain="usb", stream_type=USBInStreamInterface, max_length_width=2)
+            StreamSerializer(data_length=2, domain="usb", max_length_width=2)
 
 
         #
@@ -412,7 +412,7 @@ class StandardRequestHandler(ControlRequestHandler):
                     expecting_ack = Signal()
 
                     m.d.comb += [
-                        get_descriptor_handler.tx  .attach(tx),
+                        *stream_eq(tx, get_descriptor_handler.tx),
                         handshake_generator.stall  .eq(get_descriptor_handler.stall)
                     ]
 

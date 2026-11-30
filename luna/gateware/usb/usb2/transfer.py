@@ -9,14 +9,13 @@ This module contains gateware designed to assist with endpoint/transfer state ma
 Its components facilitate data transfer longer than a single packet.
 """
 
-from amaranth            import Signal, Elaboratable, Module, Array
+from amaranth            import Signal, Elaboratable, Module, Array, unsigned
 from amaranth.lib.memory import Memory
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from .packet             import HandshakeExchangeInterface, TokenDetectorInterface
-from ..stream            import USBInStreamInterface
-from ...stream           import StreamInterface
+from ...stream.future    import Packet
 
 class USBInTransferManager(wiring.Component):
     """ Sequencer that converts a long data stream (a USB *transfer*) into a burst of USB packets.
@@ -30,19 +29,22 @@ class USBInTransferManager(wiring.Component):
         Held high to enable this module to send packets to the host, and interpret tokens from the host.
         This is typically equivalent to the relevant endpoint being addressed by the host.
 
-    transfer_stream: StreamInterface, input stream
-        Input stream; accepts transfer data to be sent on the endpoint. This stream represents
-        a USB transfer, and can be as long as is desired; and will be sent in max-packet-size chunks.
+    transfer_stream: amaranth.lib.stream.Interface, input stream
+        Input stream, of :class:`~luna.gateware.stream.future.Packet` payloads; accepts transfer data
+        to be sent on the endpoint. This stream represents a USB transfer, and can be as long as is
+        desired; and will be sent in max-packet-size chunks.
 
         For this stream: ``first`` is ignored; and thus entirely optional. ``last`` is optional;
         if it is not provided; this module will send only max-length-packets, sending a new packet
         every time a full packet size is reached.
 
-        With ``end``, the stream has an ``end`` field. A beat with ``end`` set carries no data, and
+        With ``end``, the payload has an ``end`` field. A beat with ``end`` set carries no data, and
         ends the transfer after the data before it: the packet being filled is sent as it is (a
         short packet), or, if it's empty, a zero-length packet is sent.
-    packet_stream: USBInStreamInterface, output stream
-        Output stream; broken into packets to be sent.
+    packet_stream: amaranth.lib.stream.Interface, output stream
+        Output stream, of Packet payloads; broken into packets to be sent. As a USB transmitter
+        requires, ``valid`` is held from the first byte of a packet to its last; ``last`` with
+        ``valid`` but without ``first`` is a zero-length packet.
 
     flush: Signal(), input
         If high, data that is currently buffered will be sent out as soon as possible. The module will
@@ -92,8 +94,8 @@ class USBInTransferManager(wiring.Component):
         super().__init__({
             "active":           In(1),
 
-            "transfer_stream":  In(StreamInterface.Signature(extra_fields=[("end", 1)] if end else ())),
-            "packet_stream":    Out(USBInStreamInterface.Signature()),
+            "transfer_stream":  In(stream.Signature(Packet(unsigned(8), end=end))),
+            "packet_stream":    Out(stream.Signature(Packet(unsigned(8)))),
 
             "flush":            In(1),
             "discard":          In(1),
@@ -179,6 +181,9 @@ class USBInTransferManager(wiring.Component):
         # Keep track of our current send position; which determines where we are in the packet.
         send_position = Signal(range(0, self._max_packet_size + 1))
 
+        # Whether we're sending the first byte of a packet.
+        packet_first  = Signal()
+
         # Shortcut names.
         in_stream  = self.transfer_stream
         out_stream = self.packet_stream
@@ -186,12 +191,12 @@ class USBInTransferManager(wiring.Component):
         # We write each byte we take from our input stream to the buffer; a transfer ends with a
         # `last` byte, or, with `end`, an `end` beat (which carries no data).
         write_data   = in_stream.valid & in_stream.ready
-        stream_ends  = in_stream.last & buffer_write.en
-        ending_beat  = in_stream.last
+        stream_ends  = in_stream.p.last & buffer_write.en
+        ending_beat  = in_stream.p.last
         if self._end:
-            write_data   = write_data & ~in_stream.end
-            stream_ends  = stream_ends | (in_stream.valid & in_stream.ready & in_stream.end)
-            ending_beat  = ending_beat | in_stream.end
+            write_data   = write_data & ~in_stream.p.end
+            stream_ends  = stream_ends | (in_stream.valid & in_stream.ready & in_stream.p.end)
+            ending_beat  = ending_beat | in_stream.p.end
 
 
         # Use our memory's two ports to capture data from our transfer stream; and two emit packets
@@ -200,14 +205,15 @@ class USBInTransferManager(wiring.Component):
         m.d.comb += [
 
             # We'll only ever -write- data from our input stream...
-            buffer_write_ports[0].data   .eq(in_stream.payload),
+            buffer_write_ports[0].data   .eq(in_stream.p.data),
             buffer_write_ports[0].addr   .eq(write_fill_count),
-            buffer_write_ports[1].data   .eq(in_stream.payload),
+            buffer_write_ports[1].data   .eq(in_stream.p.data),
             buffer_write_ports[1].addr   .eq(write_fill_count),
 
             # ... and we'll only ever -send- data from the Read buffer.
             buffer_read.addr             .eq(send_position),
-            out_stream.payload           .eq(buffer_read.data),
+            out_stream.p.data            .eq(buffer_read.data),
+            out_stream.p.first           .eq(packet_first),
 
             # We're ready to receive data iff we have space in the buffer we're currently filling.
             in_stream.ready              .eq((write_fill_count != self._max_packet_size) & ~write_stream_ended),
@@ -300,14 +306,14 @@ class USBInTransferManager(wiring.Component):
                     # If we have a packet to send, send it.
                     with m.If(read_fill_count):
                         m.next = "SEND_PACKET"
-                        m.d.usb += out_stream.first  .eq(1)
+                        m.d.usb += packet_first  .eq(1)
 
                     # Otherwise, we entered a transmit path without any data in the buffer.
                     with m.Else():
                         m.d.comb += [
                             # Send a ZLP...
                             out_stream.valid  .eq(1),
-                            out_stream.last   .eq(1),
+                            out_stream.p.last .eq(1),
                         ]
                         # ... and clear the need to follow up with one, since we've just sent a short packet.
                         m.d.usb += read_stream_ended.eq(0)
@@ -323,7 +329,7 @@ class USBInTransferManager(wiring.Component):
                     out_stream.valid  .eq(1),
 
                     # Let our transmitter know when we've reached our last packet.
-                    out_stream.last   .eq(last_packet)
+                    out_stream.p.last .eq(last_packet)
                 ]
 
                 # Once our transmitter accepts our data...
@@ -334,7 +340,7 @@ class USBInTransferManager(wiring.Component):
                         send_position     .eq(send_position + 1),
 
                         # ... and mark our packet as no longer the first.
-                        out_stream.first  .eq(0)
+                        packet_first      .eq(0)
                     ]
 
                     # Move our memory pointer to its next position.

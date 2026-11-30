@@ -39,9 +39,9 @@ class USBIsochronousStreamInEndpointTest(LunaUSBGatewareTestCase):
         sent     = []
 
         # Before we see any data, our streams should all be invalid
-        self.assertEqual((yield consumer.first), 0)
-        self.assertEqual((yield consumer.last), 0)
-        self.assertEqual((yield consumer.payload), 0)
+        self.assertEqual((yield consumer.p.first), 0)
+        self.assertEqual((yield consumer.p.last), 0)
+        self.assertEqual((yield consumer.p.data), 0)
         self.assertEqual((yield consumer.ready), 0)
         self.assertEqual((yield consumer.valid), 0)
         self.assertEqual((yield producer.payload), 0)
@@ -54,7 +54,7 @@ class USBIsochronousStreamInEndpointTest(LunaUSBGatewareTestCase):
 
         # ... but the host hasn't yet requested data from our endpoint;
         # our stream should still be at rest.
-        self.assertEqual((yield consumer.first), 0)
+        self.assertEqual((yield consumer.p.first), 0)
         self.assertEqual((yield dut.data_requested), 0)
 
         # When the host requests data ...
@@ -68,8 +68,8 @@ class USBIsochronousStreamInEndpointTest(LunaUSBGatewareTestCase):
         yield
 
         # ... we will be in State(SEND_DATA) and our consumer stream becomes valid.
-        self.assertEqual((yield consumer.first), 1)
-        self.assertEqual((yield consumer.last), 0)
+        self.assertEqual((yield consumer.p.first), 1)
+        self.assertEqual((yield consumer.p.last), 0)
         self.assertEqual((yield consumer.valid), 1)
 
         # Once the producer has data available ...
@@ -79,17 +79,17 @@ class USBIsochronousStreamInEndpointTest(LunaUSBGatewareTestCase):
         # ... but we haven't advanced yet ...
         self.assertEqual((yield producer.ready), 0)
         self.assertEqual((yield consumer.ready), 0)
-        self.assertEqual((yield consumer.payload), 0x00)
+        self.assertEqual((yield consumer.p.data), 0x00)
 
         # ... until our data is accepted.
         yield consumer.ready.eq(1)
         yield
-        sent.append((yield consumer.payload))
+        sent.append((yield consumer.p.data))
 
         # Now we can chack that the transmitter has the first byte ...
         self.assertEqual((yield producer.ready), 1)
-        self.assertEqual((yield consumer.payload), data[0])
-        self.assertEqual((yield consumer.first), 1)
+        self.assertEqual((yield consumer.p.data), data[0])
+        self.assertEqual((yield consumer.p.first), 1)
 
         # ... before sending the rest of the packet.
         clocks = 0
@@ -97,13 +97,13 @@ class USBIsochronousStreamInEndpointTest(LunaUSBGatewareTestCase):
             clocks += 1
             yield producer.payload.eq(byte)
             yield
-            sent.append((yield consumer.payload))
-            self.assertEqual((yield consumer.payload), byte)
+            sent.append((yield consumer.p.data))
+            self.assertEqual((yield consumer.p.data), byte)
 
         # Finally, we can check that we have received the correct
         # amount of data and that this was the last byte.
         self.assertEqual(sent, data)
-        self.assertEqual((yield consumer.last), 1)
+        self.assertEqual((yield consumer.p.last), 1)
         self.assertEqual(clocks, len(data) - 1)
 
 

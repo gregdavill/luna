@@ -42,7 +42,7 @@ class USB2StandardRequestTest(USBDeviceTest):
         # The IN endpoint always has data (full packets of IN_BYTE); the OUT endpoint's data is
         # read with read_out_data().
         yield self.in_ep.stream.valid.eq(1)
-        yield self.in_ep.stream.payload.eq(IN_BYTE)
+        yield self.in_ep.stream.p.data.eq(IN_BYTE)
         yield self.out_ep.stream.ready.eq(0)
         yield self.status_ep.signal.eq(STATUS_BYTE)
 
@@ -96,7 +96,7 @@ class USB2StandardRequestTest(USBDeviceTest):
         yield self.out_ep.stream.ready.eq(1)
         yield
         while (yield self.out_ep.stream.valid):
-            data.append((yield self.out_ep.stream.payload))
+            data.append((yield self.out_ep.stream.p.data))
             yield
         yield self.out_ep.stream.ready.eq(0)
         yield

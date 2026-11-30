@@ -6,11 +6,11 @@
 
 """ Stream generators. """
 
-from amaranth            import Array, Const, DomainRenamer, Elaboratable, Module, Signal
+from amaranth            import Array, Const, DomainRenamer, Elaboratable, Module, Signal, unsigned
 from amaranth.lib.memory import Memory
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
-from .                   import StreamInterface
+from .future             import Packet
 
 
 class ConstantStreamGenerator(wiring.Component):
@@ -34,8 +34,10 @@ class ConstantStreamGenerator(wiring.Component):
         Will always be the lesser of our data length and :attr:``max_length``.
         Only present if the `max_length_width` parameter is provided on creation.
 
-    stream: stream_type(), output stream
-        The generated stream interface.
+    stream: amaranth.lib.stream.Interface, output stream
+        The generated stream, of :class:`~luna.gateware.stream.future.Packet` payloads: ``data``,
+        and ``first`` and ``last`` marking its first and last words; with ``mask``, a ``mask`` of
+        the valid bytes of each word (all of them but in the last).
 
     Parameters
     ----------
@@ -44,10 +46,10 @@ class ConstantStreamGenerator(wiring.Component):
         Should be an iterable of integers; or, if data_width is divisible by 8, a bytes-like object.
     domain: string
         The clock domain this generator should belong to. Defaults to 'sync'.
-    stream_type: StreamInterface, or subclass
-        The type of stream we'll be multiplexing.
-    data_width: int, optional
-        The width of the constant payload. If not provided; will be taken from the stream's payload width.
+    data_width: int
+        The width of each word of the stream. Defaults to 8.
+    mask: int, optional
+        If given, the payload has a ``mask`` with that many bits, one per byte lane.
     max_length_width: int
         If provided, a `max_length` signal will be present that can limit the total length transmitted.
     data_endianness: little
@@ -55,22 +57,22 @@ class ConstantStreamGenerator(wiring.Component):
     """
 
 
-    def __init__(self, constant_data, domain="sync", stream_type=StreamInterface,
-            max_length_width=None, data_width=None, data_endianness="little"):
+    def __init__(self, constant_data, domain="sync", *, data_width=8, mask=None,
+            max_length_width=None, data_endianness="little"):
 
         self._domain           = domain
         self._data             = constant_data
         self._data_length      = len(constant_data)
         self._endianness       = data_endianness
         self._max_length_width = max_length_width
+        self._data_width       = data_width
+        self._lanes            = mask or 1
 
         super().__init__({
             "start":              In(1),
             "done":               Out(1),
 
-            # If we have a data width, apply it to our stream type; otherwise, use its defaults.
-            "stream":             Out(stream_type.Signature(payload_width=data_width) if data_width else
-                                      stream_type.Signature()),
+            "stream":             Out(stream.Signature(Packet(unsigned(data_width), mask=mask))),
 
             "start_position":     In(range(self._data_length)),
 
@@ -80,8 +82,6 @@ class ConstantStreamGenerator(wiring.Component):
                 "output_length":  Out(max_length_width),
             } if max_length_width else {}),
         })
-
-        self._data_width = len(self.stream.data)
 
         # Otherwise, use a constant.
         if not max_length_width:
@@ -106,11 +106,11 @@ class ConstantStreamGenerator(wiring.Component):
         # If we have byte-sized data, Python will implicitly handle things correctly.
         # Return our data unmodified.
         if self._data_width == 8:
-            return self._data, len(self.stream.valid)
+            return self._data, self._lanes
 
         # If we don't have a byte-string, return our data without pre-processing.
         if not isinstance(self._data, (bytes, bytearray)):
-            return self._data, len(self.stream.valid)
+            return self._data, self._lanes
 
         # If our width isn't evenly divisible by 8, we can't accept bytes.
         if (self._data_width % 8):
@@ -244,22 +244,21 @@ class ConstantStreamGenerator(wiring.Component):
                 m.d.comb += [
                     # Always drive the stream from our current memory output...
                     rom_read_port.addr   .eq(position_in_stream),
-                    self.stream.payload  .eq(rom_read_port.data),
+                    self.stream.p.data   .eq(rom_read_port.data),
 
                     ## ... and base First and Last based on our current position in the stream.
-                    self.stream.first    .eq(on_first_packet),
-                    self.stream.last     .eq(on_last_packet)
+                    self.stream.p.first  .eq(on_first_packet),
+                    self.stream.p.last   .eq(on_last_packet)
                 ]
 
-                # Our ``valid`` flag requires a bunch of special handling, since it could be
-                # wider than one bit for streams with multi-byte words; and it could be set
-                # by either our max_length limiter or by our data length. This logic is complex,
+                # Our byte ``mask`` requires a bunch of special handling, since it could be
+                # set by either our max_length limiter or by our data length. This logic is complex,
                 # but hopefully actually generates relatively simple hardware.
 
 
-                # Explicit optimization: if we have a valid length of one, don't bother
+                # Explicit optimization: if we have no byte lanes, don't bother
                 # with all of this logic. This ensures we never degrade speed for trivial cases.
-                if len(self.stream.valid) == 1:
+                if self._lanes == 1:
                     m.d.comb += self.stream.valid.eq(1)
 
                 # Otherwise, we have more complex logic to deal with.
@@ -270,7 +269,7 @@ class ConstantStreamGenerator(wiring.Component):
 
                         # If we're not enforcing a max length, always use our leftover bits-per-word.
                         if not self._max_length_width:
-                            m.d.comb += self.stream.valid.eq(Const(1).replicate(valid_bits_last_word))
+                            m.d.comb += self.stream.p.mask.eq(Const(1).replicate(valid_bits_last_word))
 
                         # Otherwise, do our complex case.
                         else:
@@ -286,7 +285,7 @@ class ConstantStreamGenerator(wiring.Component):
                             # difficult-to-optimize code, and bytes_per_word is going to be small, so
                             # we'll figure this out enumeratively.
                             bytes_left_over         = Signal(range(bytes_per_word + 1))
-                            valid_due_to_max_length = Signal.like(self.stream.valid)
+                            valid_due_to_max_length = Signal(self._lanes)
                             m.d.comb += bytes_left_over.eq(bytes_remaining)
 
                             # Generate a case for every possibly number of bytes left over...
@@ -302,22 +301,21 @@ class ConstantStreamGenerator(wiring.Component):
                             # to take the lesser of the two validities. AND'ing these will work to accept the
                             # lesser of the two validities.
                             with m.If(ending_due_to_data_length & ending_due_to_max_length):
-                                m.d.comb += self.stream.valid.eq(valid_due_to_data_length & valid_due_to_max_length)
+                                m.d.comb += self.stream.p.mask.eq(valid_due_to_data_length & valid_due_to_max_length)
 
                             # If we're ending due to the length of data we have, use our normal logic.
                             with m.Elif(ending_due_to_data_length):
-                                m.d.comb += self.stream.valid.eq(valid_due_to_data_length)
+                                m.d.comb += self.stream.p.mask.eq(valid_due_to_data_length)
 
                             # Otherwise, we're endign due to our maximum length requirement. We'll apply the
                             # appropriate valid mask.
                             with m.Else():
-                                m.d.comb += self.stream.valid.eq(valid_due_to_max_length)
+                                m.d.comb += self.stream.p.mask.eq(valid_due_to_max_length)
 
 
-                    # If we're not on our last word, every valid bit should be set.
+                    # If we're not on our last word, every byte is valid.
                     with m.Else():
-                        valid_bits = len(self.stream.valid)
-                        m.d.comb += self.stream.valid.eq(Const(1).replicate(valid_bits))
+                        m.d.comb += self.stream.p.mask.eq(Const(1).replicate(self._lanes))
 
 
                 # If the current data byte is accepted, move past it.
@@ -360,17 +358,17 @@ class StreamSerializer(wiring.Component):
         I: max_length[] -- The maximum length to be sent. Defaults to the length of the stream.
                            Only present if the `max_length_width` parameter is provided on creation.
 
-        *: stream       -- The generated stream interface.
+        O: stream       -- The generated stream, of Packet payloads (``data``, with ``first`` and
+                           ``last`` marking its first and last words).
 
     """
 
-    def __init__(self, data_length, domain="sync", data_width=8, stream_type=StreamInterface, max_length_width=None):
+    def __init__(self, data_length, domain="sync", *, data_width=8, max_length_width=None):
         """
         Parameters:
             data_length        -- The length of the data to be transmitted.
             domain             -- The clock domain this generator should belong to. Defaults to 'sync'.
             data_width         -- The width of the constant payload
-            stream_type        -- The type of stream we'll be multiplexing. Must be a subclass of StreamInterface.
             max_length_width   -- If provided, a `max_length` signal will be present that can limit the total length
                                   transmitted.
         """
@@ -384,7 +382,7 @@ class StreamSerializer(wiring.Component):
             "done":           Out(1),
 
             "data":           In(data_width).array(data_length),
-            "stream":         Out(stream_type.Signature(payload_width=data_width)),
+            "stream":         Out(stream.Signature(Packet(unsigned(data_width)))),
 
             "start_position": In(range(self.data_length)),
 
@@ -413,8 +411,8 @@ class StreamSerializer(wiring.Component):
 
         m.d.comb += [
             # Create first and last based on our stream position.
-            self.stream.first    .eq(on_first_packet & self.stream.valid),
-            self.stream.last     .eq(on_last_packet  & self.stream.valid)
+            self.stream.p.first  .eq(on_first_packet & self.stream.valid),
+            self.stream.p.last   .eq(on_last_packet  & self.stream.valid)
         ]
 
 
@@ -454,7 +452,7 @@ class StreamSerializer(wiring.Component):
 
             # STREAMING -- we're actively transmitting data
             with m.State('STREAMING'):
-                m.d.comb += self.stream.payload.eq(Array(self.data)[position_in_stream])
+                m.d.comb += self.stream.p.data.eq(Array(self.data)[position_in_stream])
 
                 # If the current data byte is accepted, move past it.
                 with m.If(self.stream.ready):

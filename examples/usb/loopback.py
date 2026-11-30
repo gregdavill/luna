@@ -13,6 +13,7 @@ from usb_protocol.emitters   import DeviceDescriptorCollection
 
 from luna                    import top_level_cli
 from luna.usb2               import USBDevice, USBStreamOutEndpoint, USBStreamInEndpoint
+from luna.gateware.stream    import stream_eq
 
 
 class USBStreamOutDeviceExample(Elaboratable):
@@ -97,11 +98,7 @@ class USBStreamOutDeviceExample(Elaboratable):
         stream_out = stream_out_ep.stream
 
         m.d.comb += [
-            stream_in.payload           .eq(stream_out.payload),
-            stream_in.valid             .eq(stream_out.valid),
-            stream_in.first             .eq(stream_out.first),
-            stream_in.last              .eq(stream_out.last),
-            stream_out.ready            .eq(stream_in.ready),
+            *stream_eq(stream_in, stream_out),
 
             usb.connect                 .eq(1)
         ]

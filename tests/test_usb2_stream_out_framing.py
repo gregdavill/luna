@@ -68,7 +68,7 @@ class OutPacketsMixin:
 
     def beat(self):
         stream = self.dut.stream
-        return ((yield stream.payload), (yield stream.first), (yield stream.last))
+        return ((yield stream.p.data), (yield stream.p.first), (yield stream.p.last))
 
 
 def flags(beats):
@@ -121,8 +121,7 @@ class USBStreamOutEndpointFramingTest(OutPacketsMixin, LunaUSBGatewareTestCase):
 class USBStreamOutEndpointEndTest(OutPacketsMixin, LunaUSBGatewareTestCase):
     """ With `end`, each ZLP puts an `end` transfer on the (Amaranth) stream. """
     FRAGMENT_UNDER_TEST = USBStreamOutEndpoint
-    FRAGMENT_ARGUMENTS  = {'endpoint_number': 1, 'max_packet_size': 64, 'buffer_size': 512,
-                           'stream_api': "amaranth", 'end': True}
+    FRAGMENT_ARGUMENTS  = {'endpoint_number': 1, 'max_packet_size': 64, 'buffer_size': 512, 'end': True}
 
     def beat(self):
         p = self.dut.stream.p
@@ -204,7 +203,7 @@ class USBStreamOutEndpointEndTest(OutPacketsMixin, LunaUSBGatewareTestCase):
 class USBStreamOutEndpointEndWrapTest(OutPacketsMixin, LunaUSBGatewareTestCase):
     """ With `end`, once the receive FIFO's ring has wrapped, an empty FIFO delivers nothing. """
     FRAGMENT_UNDER_TEST = USBStreamOutEndpoint
-    FRAGMENT_ARGUMENTS  = {'endpoint_number': 1, 'max_packet_size': 8, 'stream_api': "amaranth", 'end': True}
+    FRAGMENT_ARGUMENTS  = {'endpoint_number': 1, 'max_packet_size': 8, 'end': True}
 
     beat = USBStreamOutEndpointEndTest.beat
     ends = USBStreamOutEndpointEndTest.ends

@@ -83,6 +83,10 @@ class USBIsochronousInEndpoint(wiring.Component):
         # Shortcuts.
         interface        = self.interface
         out_stream       = interface.tx
+
+        # Whether we're sending a packet's first byte: our stream's `first`.
+        packet_first     = Signal()
+        m.d.comb        += out_stream.p.first.eq(packet_first)
         new_frame        = interface.tokenizer.new_frame
 
         targeting_ep_num = (interface.tokenizer.endpoint == self._endpoint_number)
@@ -123,7 +127,7 @@ class USBIsochronousInEndpoint(wiring.Component):
             # Always pass our ``value`` directly through to our transmitter.
             # We'll provide ``address``/``next_address`` to our user code to help
             # orchestrate this timing.
-            out_stream.payload       .eq(self.value),
+            out_stream.p.data       .eq(self.value),
 
             # Provide our data pid through to to the transmitter.
             interface.tx_pid_toggle  .eq(next_data_pid)
@@ -139,7 +143,7 @@ class USBIsochronousInEndpoint(wiring.Component):
                 m.d.usb  += [
                     # Remain targeting the first byte in our frame.
                     self.address      .eq(0),
-                    out_stream.first  .eq(0)
+                    packet_first  .eq(0)
                 ]
 
                 m.d.comb += self.next_address.eq(0)
@@ -149,7 +153,7 @@ class USBIsochronousInEndpoint(wiring.Component):
 
                     # If we have data to send, send it.
                     with m.If(bytes_left_in_frame):
-                        m.d.usb += out_stream.first.eq(1)
+                        m.d.usb += packet_first.eq(1)
                         m.next = "SEND_DATA"
 
                     # Otherwise, we'll send a ZLP.
@@ -168,7 +172,7 @@ class USBIsochronousInEndpoint(wiring.Component):
                     out_stream.valid .eq(1),
 
                     # ... and we're terminating our packet if we're on the last byte of it.
-                    out_stream.last  .eq(byte_terminates_send),
+                    out_stream.p.last  .eq(byte_terminates_send),
                 ]
 
                 # ``address`` should always move to the value presented in
@@ -180,7 +184,7 @@ class USBIsochronousInEndpoint(wiring.Component):
 
                 # We'll advance each time our data is accepted.
                 with m.If(out_stream.ready):
-                    m.d.usb += out_stream.first.eq(0)
+                    m.d.usb += packet_first.eq(0)
 
                     # Mark the relevant byte as sent...
                     m.d.usb += [
@@ -211,7 +215,7 @@ class USBIsochronousInEndpoint(wiring.Component):
                 # We'll request a ZLP by strobing LAST and VALID without strobing FIRST.
                 m.d.comb += [
                     out_stream.valid  .eq(1),
-                    out_stream.last   .eq(1),
+                    out_stream.p.last   .eq(1),
                 ]
                 m.next = "IDLE"
 

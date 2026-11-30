@@ -10,6 +10,7 @@ from usb_protocol.emitters.descriptors.microsoft10  import MicrosoftOS10Descript
 from usb_protocol.types                             import USBRequestRecipient, USBRequestType
 
 from ...usb2.request                                import USBRequestHandler
+from ....stream                                     import stream_eq
 from .ms_descriptor                                 import GetMicrosoftDescriptorHandlerBlock
 
 
@@ -85,7 +86,7 @@ class MicrosoftOS10RequestHandler(USBRequestHandler):
                     expecting_ack = Signal()
 
                     m.d.comb += [
-                        ms_descriptor_handler.tx    .attach(tx),
+                        *stream_eq(tx, ms_descriptor_handler.tx),
                         handshake_generator.stall   .eq(ms_descriptor_handler.stall),
                     ]
 

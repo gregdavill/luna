@@ -16,7 +16,6 @@ from luna                              import top_level_cli, configure_default_l
 from luna.usb2                         import USBDevice, USBStreamInEndpoint, USBStreamOutEndpoint
 from luna.gateware.stream.generator    import StreamSerializer
 from luna.gateware.usb.request.control import ControlRequestHandler
-from luna.gateware.usb.stream          import USBInStreamInterface
 
 from usb_protocol.types                import USBRequestRecipient, USBRequestType
 from usb_protocol.emitters             import DeviceDescriptorCollection
@@ -45,7 +44,7 @@ class VendorRequestHandler(ControlRequestHandler):
 
         # Transmitter for small-constant-response requests
         m.submodules.transmitter = transmitter = \
-            StreamSerializer(data_length=1, domain="usb", stream_type=USBInStreamInterface, max_length_width=1)
+            StreamSerializer(data_length=1, domain="usb", max_length_width=1)
         #
         # Vendor request handlers.
         with m.FSM(domain="usb"):
@@ -139,7 +138,7 @@ class ClearHaltTestDevice(Elaboratable):
         # Expect a counter on the OUT endpoint, and verify that it is contiguous.
         prev_out_counter = Signal(8, init=COUNTER_MAX)
         with m.If(stream_out_ep.stream.valid):
-            out_counter = stream_out_ep.stream.payload
+            out_counter = stream_out_ep.stream.p.data
             counter_increase = out_counter == (prev_out_counter + 1)
             counter_wrap = (out_counter == 0) & (prev_out_counter == COUNTER_MAX)
             with m.If(~counter_increase & ~counter_wrap):
@@ -149,7 +148,7 @@ class ClearHaltTestDevice(Elaboratable):
 
         m.d.comb += [
             stream_in_ep.stream.valid    .eq(1),
-            stream_in_ep.stream.payload  .eq(in_counter),
+            stream_in_ep.stream.p.data  .eq(in_counter),
 
             stream_out_ep.stream.ready   .eq(1),
         ]

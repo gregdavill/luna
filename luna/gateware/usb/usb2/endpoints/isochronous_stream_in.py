@@ -81,6 +81,10 @@ class USBIsochronousStreamInEndpoint(wiring.Component):
         # Shortcuts.
         interface        = unflipped(self.interface)  # (From the device's point of view.)
         tx_stream        = interface.tx
+
+        # Whether we're sending a packet's first byte: our stream's `first`.
+        packet_first     = Signal()
+        m.d.comb        += tx_stream.p.first.eq(packet_first)
         new_frame        = interface.tokenizer.new_frame
 
         targeting_ep_num = (interface.tokenizer.endpoint == self._endpoint_number)
@@ -95,7 +99,7 @@ class USBIsochronousStreamInEndpoint(wiring.Component):
         next_byte            = Signal.like(tx_cnt)
 
         m.d.comb += [
-            tx_stream.payload        .eq(0),
+            tx_stream.p.data        .eq(0),
             interface.tx_pid_toggle  .eq(next_data_pid)
         ]
 
@@ -134,14 +138,14 @@ class USBIsochronousStreamInEndpoint(wiring.Component):
                 m.d.comb += next_byte.eq(0)
                 m.d.usb  += [
                     tx_cnt.eq(0),
-                    tx_stream.first.eq(0),
+                    packet_first.eq(0),
                 ]
 
                 # Once the host requests a packet from us...
                 with m.If(data_requested):
                     # If we have data to send, send it.
                     with m.If(bytes_left_in_frame):
-                        m.d.usb += tx_stream.first.eq(1)
+                        m.d.usb += packet_first.eq(1)
                         m.next = "SEND_DATA"
 
                     # Otherwise, we'll send a ZLP.
@@ -162,7 +166,7 @@ class USBIsochronousStreamInEndpoint(wiring.Component):
                     # Our data is always valid in this state...
                     tx_stream.valid .eq(1),
                     # ... and we're terminating if we're on the last byte of the packet or frame.
-                    tx_stream.last  .eq(byte_terminates_send),
+                    tx_stream.p.last  .eq(byte_terminates_send),
                 ]
 
                 # Strobe frame_finished one cycle after we're on the last byte of the frame.
@@ -170,7 +174,7 @@ class USBIsochronousStreamInEndpoint(wiring.Component):
 
                 # Producer has data available.
                 with m.If(self.stream.valid):
-                    m.d.comb += tx_stream.payload.eq(self.stream.payload)
+                    m.d.comb += tx_stream.p.data.eq(self.stream.payload)
 
                 # Don't advance ...
                 m.d.comb += [
@@ -181,7 +185,7 @@ class USBIsochronousStreamInEndpoint(wiring.Component):
 
                 # ... until our data is accepted.
                 with m.If(tx_stream.ready):
-                    m.d.usb += tx_stream.first.eq(0)
+                    m.d.usb += packet_first.eq(0)
 
                     # Advance to the next byte in the frame ...
                     m.d.comb += [
@@ -214,7 +218,7 @@ class USBIsochronousStreamInEndpoint(wiring.Component):
                 # We'll request a ZLP by strobing LAST and VALID without strobing FIRST.
                 m.d.comb += [
                     tx_stream.valid  .eq(1),
-                    tx_stream.last   .eq(1),
+                    tx_stream.p.last   .eq(1),
                 ]
                 m.next = "IDLE"
 

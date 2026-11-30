@@ -104,7 +104,7 @@ class USBSignalInEndpoint(wiring.Component):
             index_to_transmit = bytes_in_signal - bytes_transmitted - 1
 
         # Always transmit the part of the latched signal byte that corresponds to our
-        m.d.comb += tx.payload.eq(signal_bytes[index_to_transmit])
+        m.d.comb += tx.p.data.eq(signal_bytes[index_to_transmit])
 
         #
         # Core control FSM.
@@ -156,8 +156,8 @@ class USBSignalInEndpoint(wiring.Component):
                 # While we're transmitting, our Tx data is valid.
                 m.d.comb += [
                     tx.valid  .eq(1),
-                    tx.first  .eq(bytes_transmitted == 0),
-                    tx.last   .eq(is_last_byte)
+                    tx.p.first  .eq(bytes_transmitted == 0),
+                    tx.p.last   .eq(is_last_byte)
                 ]
 
                 # Each time we receive a byte, move on to the next one.

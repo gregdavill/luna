@@ -246,7 +246,7 @@ class EndOnIdleTest(unittest.TestCase):
 
 
 class EndpointStreamAPITest(unittest.TestCase):
-    """ Endpoints with stream_api="amaranth" have Amaranth stream ports that connect to Amaranth streams. """
+    """ Endpoints' stream ports are Amaranth streams, which connect to Amaranth streams. """
 
     def connect_to(self, endpoint, name, *, lanes=1, width=8, end=False):
         port   = getattr(endpoint, name)
@@ -267,10 +267,14 @@ class EndpointStreamAPITest(unittest.TestCase):
     def test_usb2_endpoints(self):
         from luna.gateware.usb.usb2.endpoints.stream import (USBStreamInEndpoint, USBStreamOutEndpoint,
             USBMultibyteStreamInEndpoint)
-        self.connect_to(USBStreamInEndpoint(endpoint_number=1, max_packet_size=64, stream_api="amaranth"), "stream")
-        self.connect_to(USBStreamOutEndpoint(endpoint_number=1, max_packet_size=64, stream_api="amaranth"), "stream")
-        self.connect_to(USBMultibyteStreamInEndpoint(byte_width=2, endpoint_number=1, max_packet_size=64,
-            stream_api="amaranth"), "stream", width=16)
+        for end in (False, True):
+            with self.subTest(end=end):
+                self.connect_to(USBStreamInEndpoint(endpoint_number=1, max_packet_size=64, end=end), "stream",
+                    end=end)
+                self.connect_to(USBStreamOutEndpoint(endpoint_number=1, max_packet_size=64, end=end), "stream",
+                    end=end)
+                self.connect_to(USBMultibyteStreamInEndpoint(byte_width=2, endpoint_number=1, max_packet_size=64,
+                    end=end), "stream", width=16, end=end)
 
     def test_superspeed_endpoints(self):
         from luna.gateware.usb.usb3.endpoints.stream import SuperSpeedStreamInEndpoint, SuperSpeedStreamOutEndpoint
@@ -281,54 +285,23 @@ class EndpointStreamAPITest(unittest.TestCase):
             with self.subTest(cls=cls.__name__):
                 self.connect_to(cls(endpoint_number=1, stream_api="amaranth"), "stream", lanes=4, width=32)
 
+    def test_superspeed_endpoints_with_end(self):
+        from luna.gateware.usb.usb3.endpoints.stream import SuperSpeedStreamInEndpoint, SuperSpeedStreamOutEndpoint
+        for cls in (SuperSpeedStreamInEndpoint, SuperSpeedStreamOutEndpoint):
+            with self.subTest(cls=cls.__name__):
+                self.connect_to(cls(endpoint_number=1, stream_api="amaranth", end=True),
+                    "stream", lanes=4, width=32, end=True)
+                with self.assertRaises(ValueError):
+                    cls(endpoint_number=1, end=True)
+
     def test_serial_device(self):
         from luna.gateware.interface.utmi import UTMIInterface
         from luna.gateware.usb.devices.acm import USBSerialDevice
-        device = USBSerialDevice(bus=UTMIInterface(), idVendor=0x1209, idProduct=1, stream_api="amaranth")
-        self.connect_to(device, "rx")
-        device = USBSerialDevice(bus=UTMIInterface(), idVendor=0x1209, idProduct=1, stream_api="amaranth")
-        self.connect_to(device, "tx")
-
-    def test_out_endpoints_with_end(self):
-        from luna.gateware.usb.usb2.endpoints.stream import USBStreamOutEndpoint
-        self.connect_to(USBStreamOutEndpoint(endpoint_number=1, max_packet_size=64, stream_api="amaranth",
-            end=True), "stream", end=True)
-        with self.assertRaises(ValueError):
-            USBStreamOutEndpoint(endpoint_number=1, max_packet_size=64, end=True)
-        from luna.gateware.usb.usb3.endpoints.stream import SuperSpeedStreamOutEndpoint
-        self.connect_to(SuperSpeedStreamOutEndpoint(endpoint_number=1, stream_api="amaranth", end=True),
-            "stream", lanes=4, width=32, end=True)
-        with self.assertRaises(ValueError):
-            SuperSpeedStreamOutEndpoint(endpoint_number=1, end=True)
-
-    def test_in_endpoints_with_end(self):
-        from luna.gateware.usb.usb2.endpoints.stream import USBStreamInEndpoint, USBMultibyteStreamInEndpoint
-        from luna.gateware.usb.usb3.endpoints.stream import SuperSpeedStreamInEndpoint
-        self.connect_to(USBStreamInEndpoint(endpoint_number=1, max_packet_size=64, stream_api="amaranth",
-            end=True), "stream", end=True)
-        self.connect_to(USBMultibyteStreamInEndpoint(byte_width=2, endpoint_number=1, max_packet_size=64,
-            stream_api="amaranth", end=True), "stream", width=16, end=True)
-        self.connect_to(SuperSpeedStreamInEndpoint(endpoint_number=1, stream_api="amaranth", end=True),
-            "stream", lanes=4, width=32, end=True)
-        with self.assertRaises(ValueError):
-            SuperSpeedStreamInEndpoint(endpoint_number=1, end=True)
-
-    def test_serial_device_with_end(self):
-        from luna.gateware.interface.utmi import UTMIInterface
-        from luna.gateware.usb.devices.acm import USBSerialDevice
-        for name in ("rx", "tx"):
-            device = USBSerialDevice(bus=UTMIInterface(), idVendor=0x1209, idProduct=1, stream_api="amaranth",
-                end=True)
-            self.connect_to(device, name, end=True)
-        with self.assertRaises(ValueError):
-            USBSerialDevice(bus=UTMIInterface(), idVendor=0x1209, idProduct=1, end=True)
-
-    def test_luna_is_the_default(self):
-        from luna.gateware.usb.usb2.endpoints.stream import USBStreamInEndpoint
-        self.assertIsInstance(wiring.flipped(USBStreamInEndpoint(endpoint_number=1, max_packet_size=64).stream),
-            StreamInterface)
-        with self.assertRaises(ValueError):
-            USBStreamInEndpoint(endpoint_number=1, max_packet_size=64, stream_api="other")
+        for end in (False, True):
+            for name in ("rx", "tx"):
+                with self.subTest(end=end, stream=name):
+                    device = USBSerialDevice(bus=UTMIInterface(), idVendor=0x1209, idProduct=1, end=end)
+                    self.connect_to(device, name, end=end)
 
 
 if __name__ == "__main__":

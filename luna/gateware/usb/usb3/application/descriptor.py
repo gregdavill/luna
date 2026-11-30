@@ -85,11 +85,13 @@ class GetDescriptorHandler(wiring.Component):
         #
         # Create our constant-stream generators for each of our descriptors.
         #
+        probe = self._stream_type()
+        lanes = len(probe.valid)
         for type_number, index, raw_descriptor in self._descriptors:
 
             # Create the generator...
-            generator = ConstantStreamGenerator(raw_descriptor,
-                domain=self._domain, stream_type=self._stream_type, max_length_width=16)
+            generator = ConstantStreamGenerator(raw_descriptor, domain=self._domain,
+                data_width=len(probe.payload), mask=lanes if lanes > 1 else None, max_length_width=16)
             descriptor_generators[(type_number, index)] = generator
 
             # ... and attach it to this module.
@@ -125,8 +127,12 @@ class GetDescriptorHandler(wiring.Component):
                 generator.max_length   .eq(self.length),
                 generator.stream.ready .eq(selected.ready & bit),
             ]
+        # (Our generators' streams have a valid byte `mask` where our stream has lanes of `valid`.)
+        def fields(stream):
+            return {"valid": stream.p.mask if lanes > 1 else stream.valid,
+                    "first": stream.p.first, "last": stream.p.last, "payload": stream.p.data}
         for field in ('valid', 'first', 'last', 'payload'):
-            m.d.comb += getattr(selected, field).eq(pick(getattr(generator.stream, field)
+            m.d.comb += getattr(selected, field).eq(pick(fields(generator.stream)[field]
                 for generator in generators))
         m.d.comb += selected_length.eq(pick(generator.output_length for generator in generators))
 

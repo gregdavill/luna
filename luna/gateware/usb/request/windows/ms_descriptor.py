@@ -6,11 +6,12 @@
 
 import struct
 
-from amaranth                                     	import DomainRenamer, Elaboratable, Module, Signal
+from amaranth                                     	import DomainRenamer, Elaboratable, Module, Signal, unsigned
+from amaranth.lib                                   import stream
 from amaranth.lib.memory                            import Memory
 from usb_protocol.emitters.descriptors.microsoft10 	import MicrosoftOS10DescriptorCollection
 
-from ...stream                                    	import USBInStreamInterface
+from ....stream.future                             import Packet
 
 
 class GetMicrosoftDescriptorHandlerBlock(Elaboratable):
@@ -24,7 +25,7 @@ class GetMicrosoftDescriptorHandlerBlock(Elaboratable):
         I: start          -- Strobe that indicates when a descriptor should be transmitted.
         I: start_position -- Specifies the starting position of the descriptor data to be transmitted.
 
-        *: tx             -- The USBInStreamInterface that streams our descriptor data.
+        *: tx             -- The stream (of Packet payloads) that streams our descriptor data.
         O: stall          -- Pulsed if a STALL handshake should be generated, instead of a response.
     """
 
@@ -58,7 +59,7 @@ class GetMicrosoftDescriptorHandlerBlock(Elaboratable):
         self.start          = Signal()
         self.start_position = Signal(11)
 
-        self.tx             = USBInStreamInterface()
+        self.tx             = stream.Signature(Packet(unsigned(8))).create()
         self.stall          = Signal()
 
 
@@ -308,11 +309,11 @@ class GetMicrosoftDescriptorHandlerBlock(Elaboratable):
 
                     # Always drive the stream from our current memory output...
                     rom_read_port.addr  .eq(descriptor_data_base_address + word_in_stream),
-                    self.tx.payload     .eq(rom_read_port.data.word_select(~byte_in_stream, 8)),
+                    self.tx.p.data     .eq(rom_read_port.data.word_select(~byte_in_stream, 8)),
 
                     # ... and base First and Last based on our current position in the stream.
-                    self.tx.first       .eq(on_first_packet),
-                    self.tx.last        .eq(on_last_packet)
+                    self.tx.p.first       .eq(on_first_packet),
+                    self.tx.p.last        .eq(on_last_packet)
                 ]
 
                 # Once a given word is accepted, we're ready to move on.
@@ -341,7 +342,7 @@ class GetMicrosoftDescriptorHandlerBlock(Elaboratable):
                 m.d.comb += [
                     # Pulse `last` without `first` to indicate a ZLP.
                     self.tx.valid.eq(1),
-                    self.tx.last .eq(1),
+                    self.tx.p.last .eq(1),
                 ]
                 m.next = 'IDLE'
 

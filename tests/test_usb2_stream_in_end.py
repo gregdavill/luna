@@ -101,15 +101,15 @@ def run(endpoint, beats, *, poll_every=20, gaps=0, seed=1, cycles=3000):
             ctx.set(iface.handshakes_in.ack, ack_in == 1)
             ack_in = max(0, ack_in - 1)
             if ctx.get(iface.tx.valid):
-                if packet is None and ctx.get(iface.tx.first):
+                if packet is None and ctx.get(iface.tx.p.first):
                     packet = []
                 if packet is None:                      # a ZLP: valid and last, no data
-                    assert ctx.get(iface.tx.last)
+                    assert ctx.get(iface.tx.p.last)
                     result.append([])
                     ack_in = 3
                 else:
-                    packet.append(ctx.get(iface.tx.payload))
-                    if ctx.get(iface.tx.last):
+                    packet.append(ctx.get(iface.tx.p.data))
+                    if ctx.get(iface.tx.p.last):
                         result.append(packet)
                         packet, ack_in = None, 3
             await ctx.tick("usb")
@@ -141,7 +141,7 @@ class _EndOnIdleEndpoint(Elaboratable):
     """ An EndOnIdle in front of a USBStreamInEndpoint with `end`: its `stream` is the EndOnIdle's. """
     def __init__(self):
         self.end_on_idle = EndOnIdle(domain="usb")
-        self.endpoint    = USBStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS, stream_api="amaranth",
+        self.endpoint    = USBStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS,
                                                end=True)
         self.stream, self.interface = self.end_on_idle.sink, self.endpoint.interface
 
@@ -165,12 +165,10 @@ class USBStreamInEndpointEndTest(unittest.TestCase):
                     self.assertEqual(packets, expected_packets(beats, byte_width=byte_width))
 
     def test_stream_in_endpoint(self):
-        self.check(lambda: USBStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS,
-                                               stream_api="amaranth", end=True))
+        self.check(lambda: USBStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS, end=True))
 
     def test_multibyte_stream_in_endpoint(self):
-        self.check(lambda: USBMultibyteStreamInEndpoint(byte_width=2, endpoint_number=EP, max_packet_size=MPS,
-                                                        stream_api="amaranth", end=True), byte_width=2)
+        self.check(lambda: USBMultibyteStreamInEndpoint(byte_width=2, endpoint_number=EP, max_packet_size=MPS, end=True), byte_width=2)
 
     def test_end_on_idle(self):
         # Bursts without `last`, as from a serial port: each reaches the host when it pauses, in
@@ -187,12 +185,6 @@ class USBStreamInEndpointEndTest(unittest.TestCase):
         for poll_every in (5, 40):
             with self.subTest(poll_every=poll_every):
                 self.assertEqual(run(_EndOnIdleEndpoint(), beats, poll_every=poll_every), packets)
-
-    def test_end_needs_amaranth_streams(self):
-        with self.assertRaises(ValueError):
-            USBStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS, end=True)
-        with self.assertRaises(ValueError):
-            USBMultibyteStreamInEndpoint(byte_width=2, endpoint_number=EP, max_packet_size=MPS, end=True)
 
 
 if __name__ == "__main__":

@@ -8,14 +8,15 @@
 import struct
 import functools
 
-from amaranth                                import Cat, DomainRenamer, Elaboratable, Module, Signal
-from amaranth.lib        import wiring
+from amaranth                                import Cat, DomainRenamer, Elaboratable, Module, Signal, unsigned
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 from amaranth.lib.memory                     import Memory
 from usb_protocol.emitters.descriptors       import DeviceDescriptorCollection
 from usb_protocol.types.descriptors.standard import StandardDescriptorNumbers
 
-from ..stream                                import USBInStreamInterface
+from ...stream                               import stream_eq
+from ...stream.future                        import Packet
 from ...stream.generator                     import ConstantStreamGenerator
 from ...utils.bus                            import OneHotMultiplexer
 
@@ -30,9 +31,9 @@ class USBDescriptorStreamGenerator(ConstantStreamGenerator):
         """
 
         # Always create USB descriptors in the USB domain; always have a maximum length field that can
-        # be up to 16 bits wide, and always use USBInStream's. These allow us to tie easily to our request
+        # be up to 16 bits wide, and always use byte streams. These allow us to tie easily to our request
         # handlers.
-        super().__init__(data, domain="usb", stream_type=USBInStreamInterface, max_length_width=16)
+        super().__init__(data, domain="usb", max_length_width=16)
 
 
 
@@ -49,7 +50,7 @@ class GetDescriptorHandlerDistributed(wiring.Component):
 
         I: start      -- Strobe that indicates when a descriptor should be transmitted.
 
-        *: tx         -- The USBInStreamInterface that streams our descriptor data.
+        *: tx         -- The stream (of Packet payloads) that streams our descriptor data.
         O: stall      -- Pulsed if a STALL handshake should be generated, instead of a response.
     """
 
@@ -70,7 +71,7 @@ class GetDescriptorHandlerDistributed(wiring.Component):
             "start":           In(1),
             "start_position":  In(11),
 
-            "tx":              Out(USBInStreamInterface.Signature()),
+            "tx":              Out(stream.Signature(Packet(unsigned(8)))),
             "stall":           Out(1),
         })
 
@@ -132,7 +133,7 @@ class GetDescriptorHandlerDistributed(wiring.Component):
                 with m.Case(type_number << 8 | index):
 
                     # ... connect the relevant generator to our output.
-                    m.d.comb += generator.stream  .attach(self.tx)
+                    m.d.comb += stream_eq(self.tx, generator.stream)
                     m.d.usb += generator.start    .eq(self.start),
 
             # If none of our descriptors match, stall any request that comes in.
@@ -157,7 +158,7 @@ class GetDescriptorHandlerBlock(wiring.Component):
         I: start          -- Strobe that indicates when a descriptor should be transmitted.
         I: start_position -- Specifies the starting position of the descriptor data to be transmitted.
 
-        *: tx             -- The USBInStreamInterface that streams our descriptor data.
+        *: tx             -- The stream (of Packet payloads) that streams our descriptor data.
         O: stall          -- Pulsed if a STALL handshake should be generated, instead of a response.
     """
 
@@ -189,7 +190,7 @@ class GetDescriptorHandlerBlock(wiring.Component):
             "start":           In(1),
             "start_position":  In(11),
 
-            "tx":              Out(USBInStreamInterface.Signature()),
+            "tx":              Out(stream.Signature(Packet(unsigned(8)))),
             "stall":           Out(1),
         })
 
@@ -534,11 +535,11 @@ class GetDescriptorHandlerBlock(wiring.Component):
 
                     # Always drive the stream from our current memory output...
                     rom_read_port.addr  .eq(descriptor_data_base_address + word_in_stream),
-                    self.tx.payload     .eq(rom_read_port.data.word_select(~byte_in_stream, 8)),
+                    self.tx.p.data     .eq(rom_read_port.data.word_select(~byte_in_stream, 8)),
 
                     # ... and base First and Last based on our current position in the stream.
-                    self.tx.first       .eq(on_first_packet),
-                    self.tx.last        .eq(on_last_packet)
+                    self.tx.p.first       .eq(on_first_packet),
+                    self.tx.p.last        .eq(on_last_packet)
                 ]
 
                 # Once a given word is accepted, we're ready to move on.
@@ -567,7 +568,7 @@ class GetDescriptorHandlerBlock(wiring.Component):
                 m.d.comb += [
                     # Pulse `last` without `first` to indicate a ZLP.
                     self.tx.valid.eq(1),
-                    self.tx.last .eq(1),
+                    self.tx.p.last .eq(1),
                 ]
                 m.next = 'IDLE'
 
@@ -590,7 +591,7 @@ class GetDescriptorHandlerMux(wiring.Component):
             "start":           In(1),
             "start_position":  In(11),
 
-            "tx":              Out(USBInStreamInterface.Signature()),
+            "tx":              Out(stream.Signature(Packet(unsigned(8)))),
             "stall":           Out(1),
         })
 
@@ -624,13 +625,13 @@ class GetDescriptorHandlerMux(wiring.Component):
 
         # Connect up our transmit interface.
         m.submodules.tx_mux = tx_mux = OneHotMultiplexer(
-            interface_type=USBInStreamInterface,
-            mux_signals=('payload',),
-            or_signals=('valid', 'first', 'last'),
+            interface_type=stream.Signature(Packet(unsigned(8))).create,
+            mux_signals=(lambda tx: tx.p.data,),
+            or_signals=('valid', lambda tx: tx.p.first, lambda tx: tx.p.last),
             pass_signals=('ready',)
         )
         tx_mux.add_interfaces(handler.tx for handler in self._handlers)
-        m.d.comb += self.tx.stream_eq(tx_mux.output)
+        m.d.comb += stream_eq(self.tx, tx_mux.output)
 
         # Convert our sync domain to the domain requested by the user, if necessary.
         if self._domain != "sync":

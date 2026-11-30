@@ -52,7 +52,7 @@ class USB2TestModeTest(USBDeviceTest):
         yield self.dut.connect.eq(1)
         yield self.utmi.tx_ready.eq(1)
         yield self.in_ep.stream.valid.eq(1)
-        yield self.in_ep.stream.payload.eq(0x5A)
+        yield self.in_ep.stream.p.data.eq(0x5A)
 
     def provision_dut(self, dut):
         # A high-speed device on a high-speed UTMI PHY (60MHz).

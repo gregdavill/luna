@@ -129,7 +129,7 @@ class USBSpeedTestDevice(Elaboratable):
         # Send our IN data stream, as fast as we can.
         m.d.comb += [
             stream_in_ep.stream.valid    .eq(1),
-            stream_in_ep.stream.payload  .eq(counter)
+            stream_in_ep.stream.p.data  .eq(counter)
         ]
 
 
@@ -149,8 +149,8 @@ class USBSpeedTestDevice(Elaboratable):
         pmod_a = platform.request_optional("user_pmod", 0, default=NullPin(8))
         with m.If(stream_out_ep.stream.valid):
             m.d.comb += [
-                leds.eq(stream_out_ep.stream.payload[2:8]),
-                pmod_a.o.eq(stream_out_ep.stream.payload),
+                leds.eq(stream_out_ep.stream.p.data[2:8]),
+                pmod_a.o.eq(stream_out_ep.stream.p.data),
                 pmod_a.oe.eq(1),
             ]
 

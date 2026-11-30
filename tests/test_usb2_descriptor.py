@@ -49,7 +49,7 @@ class GetDescriptorHandlerBlockTest(LunaUSBGatewareTestCase):
     def traces_of_interest(self):
         dut = self.dut
         return (dut.value, dut.length, dut.start_position, dut.start, dut.stall,
-                dut.tx.ready, dut.tx.first, dut.tx.last, dut.tx.payload, dut.tx.valid)
+                dut.tx.ready, dut.tx.p.first, dut.tx.p.last, dut.tx.p.data, dut.tx.valid)
 
     def _test_descriptor(self, type_number, index, raw_descriptor, start_position, max_length, delay_ready=0):
         """ Triggers a read and checks if correct data is transmitted. """
@@ -82,18 +82,18 @@ class GetDescriptorHandlerBlockTest(LunaUSBGatewareTestCase):
         expected_bytes = min(len(expected_data), max_length-start_position, max_packet_length)
 
         if expected_bytes == 0:
-            self.assertEqual((yield self.dut.tx.first), 0)
-            self.assertEqual((yield self.dut.tx.last),  1)
+            self.assertEqual((yield self.dut.tx.p.first), 0)
+            self.assertEqual((yield self.dut.tx.p.last),  1)
             self.assertEqual((yield self.dut.tx.valid), 1)
             self.assertEqual((yield self.dut.stall),    0)
             yield
 
         else:
             for i in range(expected_bytes):
-                self.assertEqual((yield self.dut.tx.first),   1 if (i == 0) else 0)
-                self.assertEqual((yield self.dut.tx.last),    1 if (i == expected_bytes - 1) else 0)
+                self.assertEqual((yield self.dut.tx.p.first),   1 if (i == 0) else 0)
+                self.assertEqual((yield self.dut.tx.p.last),    1 if (i == expected_bytes - 1) else 0)
                 self.assertEqual((yield self.dut.tx.valid),   1)
-                self.assertEqual((yield self.dut.tx.payload), expected_data[i])
+                self.assertEqual((yield self.dut.tx.p.data), expected_data[i])
                 self.assertEqual((yield self.dut.stall),      0)
                 yield
 

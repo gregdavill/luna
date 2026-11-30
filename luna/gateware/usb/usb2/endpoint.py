@@ -9,14 +9,15 @@
 import functools
 import operator
 
-from amaranth         import Signal, Elaboratable, Module, Cat
+from amaranth         import Signal, Elaboratable, Module, Cat, unsigned
 from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out, connect, flipped
 
 from .packet          import DataCRCInterface, InterpacketTimerInterface, TokenDetectorInterface
 from .packet          import HandshakeExchangeInterface
 from .request         import ClearEndpointHaltInterface
-from ..stream         import USBInStreamInterface
+from ...stream        import stream_eq
+from ...stream.future import Packet
 from ...utils.bus     import OneHotMultiplexer
 from ...utils         import unflipped
 
@@ -46,8 +47,11 @@ class EndpointInterface(wiring.PureInterface):
     rx_pid_toggle: Signal(), input to endpoint
         Value for the data PID toggle; 0 indicates we're receiving a DATA0; 1 indicates Data1.
 
-    tx: USBInStreamInterface, output stream from endpoint
-        Transmit interface for this endpoint.
+    tx: amaranth.lib.stream.Interface, output stream from endpoint
+        Transmit interface for this endpoint, of :class:`~luna.gateware.stream.future.Packet`
+        payloads: each packet runs from a ``first`` byte to a ``last`` one, with ``valid`` held
+        throughout (a USB transmitter can't pause); ``last`` with ``valid`` but without ``first`` is
+        a zero-length packet.
     tx_pid_toggle: Signal(2), output from endpoint
         Value for the data PID toggle; 0 indicates we'll send DATA0; 1 indicates DATA1.
         2 indicates we'll send DATA2, while 3 indicates we'll send DATAM.
@@ -132,7 +136,7 @@ class EndpointInterface(wiring.PureInterface):
                 "rx_invalid":                Out(1),
                 "rx_pid_toggle":             Out(2),
 
-                "tx":                        In(USBInStreamInterface.Signature()),
+                "tx":                        In(stream.Signature(Packet(unsigned(8)))),
                 "tx_pid_toggle":             In(2),
 
                 "handshakes_in":             Out(HandshakeExchangeInterface.Signature()),
@@ -297,13 +301,13 @@ class USBEndpointMultiplexer(wiring.Component):
 
         # Connect up our transmit interface.
         m.submodules.tx_mux = tx_mux = OneHotMultiplexer(
-            interface_type=USBInStreamInterface,
-            mux_signals=('payload',),
-            or_signals=('valid', 'first', 'last'),
+            interface_type=stream.Signature(Packet(unsigned(8))).create,
+            mux_signals=(lambda tx: tx.p.data,),
+            or_signals=('valid', lambda tx: tx.p.first, lambda tx: tx.p.last),
             pass_signals=('ready',)
         )
         tx_mux.add_interfaces(i.tx for i in self._interfaces)
-        m.d.comb += self.shared.tx.stream_eq(tx_mux.output)
+        m.d.comb += stream_eq(self.shared.tx, tx_mux.output)
 
         # OR together all of our handshake-generation requests...
         self.or_join_interface_signals(m, lambda interface : interface.handshakes_out.ack)

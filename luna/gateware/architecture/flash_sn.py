@@ -8,7 +8,6 @@
 from amaranth import Mux, Cat, C
 
 from ..stream.generator  import StreamSerializer
-from ..usb.usb2.transfer import USBInStreamInterface
 from ..interface.flash   import ECP5ConfigurationFlashInterface, FlashUIDReader
 
 
@@ -16,7 +15,7 @@ class ECP5FlashUIDStringDescriptor(StreamSerializer):
     """ Custom runtime string descriptor that returns the Flash UID as a hex string. """
 
     def __init__(self):
-        super().__init__(34, domain="usb", stream_type=USBInStreamInterface, max_length_width=16)
+        super().__init__(34, domain="usb", max_length_width=16)
 
     def elaborate(self, platform):
         m = super().elaborate(platform)

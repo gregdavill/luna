@@ -86,12 +86,12 @@ class StressTestEndpoint(Elaboratable):
 
         m.d.comb += [
             # Always send our constant value.
-            tx.payload .eq(self._constant),
+            tx.p.data  .eq(self._constant),
 
             # Send bytes, whenever we have them.
             tx.valid   .eq(bytes_to_send != 0),
-            tx.first   .eq(bytes_to_send == self._max_packet_size),
-            tx.last    .eq(bytes_to_send == 1)
+            tx.p.first .eq(bytes_to_send == self._max_packet_size),
+            tx.p.last  .eq(bytes_to_send == 1)
         ]
 
         #

@@ -17,7 +17,7 @@ from .packet               import InterpacketTimerInterface, HandshakeExchangeIn
 from .endpoint             import EndpointInterface
 from .request              import USBSetupDecoder, USBRequestHandlerMultiplexer
 from ..request.standard    import StandardRequestHandler
-from ..stream              import USBInStreamInterface
+from ...stream             import stream_eq
 from ...utils               import unflipped
 
 
@@ -171,7 +171,7 @@ class USBControlEndpoint(wiring.Component):
         m.d.comb += [
             request_handler.setup                  .eq(setup_decoder.packet),
 
-            request_handler.tx                     .attach(interface.tx),
+            *stream_eq(interface.tx, request_handler.tx),
             interface.handshakes_out.ack           .eq(setup_decoder.ack | request_handler.handshakes_out.ack),
             interface.handshakes_out.nak           .eq(request_handler.handshakes_out.nak),
             interface.handshakes_out.stall         .eq(request_handler.handshakes_out.stall),

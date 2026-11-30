@@ -10,13 +10,13 @@
 import operator
 import functools
 
-from amaranth          import Signal, Module, Elaboratable, Cat, Array, Const
+from amaranth          import Signal, Module, Elaboratable, Cat, Array, Const, unsigned
 from amaranth.hdl      import ValueLike
 from amaranth.lib      import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from .                 import USBSpeed, USBPacketID
-from ..stream          import USBInStreamInterface
+from ...stream.future  import Packet
 from ...interface.utmi import UTMITransmitInterface
 
 #
@@ -1138,7 +1138,8 @@ class USBDataPacketGenerator(wiring.Component):
     Handles steps such as PID generation and CRC-16 injection.
 
     As a special case, if the stream pulses `last` (with valid=1) without pulsing
-    `first`, we'll send a zero-length packet.
+    `first`, we'll send a zero-length packet. A packet's bytes go straight to the PHY, so ``valid``
+    must be held from its first byte to its last.
 
     Attributes
     ----------
@@ -1150,8 +1151,9 @@ class USBDataPacketGenerator(wiring.Component):
 
     crc: DataCRCInterface
         Interface to our data CRC generator.
-    stream: USBInStreamInterface
-        Stream input for the raw data to be transmitted.
+    stream: amaranth.lib.stream.Interface
+        Stream input for the raw data to be transmitted, of
+        :class:`~luna.gateware.stream.future.Packet` payloads.
     tx: UTMITransmitInterface
         UTMI-subset transmit interface
 
@@ -1170,7 +1172,7 @@ class USBDataPacketGenerator(wiring.Component):
             "data_pid": In(2),
             **({} if standalone else {"crc": In(DataCRCInterface.Signature())}),
 
-            "stream":   In(USBInStreamInterface.Signature()),
+            "stream":   In(stream.Signature(Packet(unsigned(8)))),
             "tx":       Out(UTMITransmitInterface.Signature()),
         })
 
@@ -1211,7 +1213,7 @@ class USBDataPacketGenerator(wiring.Component):
             m.d.comb += [
                 crc.rx_valid          .eq(0),
 
-                crc.tx_data           .eq(self.stream.payload),
+                crc.tx_data           .eq(self.stream.p.data),
                 crc.tx_valid          .eq(self.tx.ready)
             ]
 
@@ -1227,13 +1229,13 @@ class USBDataPacketGenerator(wiring.Component):
                 m.d.usb += current_data_pid.eq(data_pids[self.data_pid])
 
                 # Once a packet starts, we'll need to transmit the data PID.
-                with m.If(self.stream.first & self.stream.valid):
+                with m.If(self.stream.p.first & self.stream.valid):
                     m.d.usb += is_zlp.eq(0)
                     m.next = "SEND_PID"
 
                 # Special case: if `last` pulses without first, we'll consider this
                 # a zero-length packet ("a packet without a first byte").
-                with m.Elif(self.stream.last & self.stream.valid):
+                with m.Elif(self.stream.p.last & self.stream.valid):
                     m.d.usb += is_zlp.eq(1)
                     m.next = "SEND_PID"
 
@@ -1271,10 +1273,14 @@ class USBDataPacketGenerator(wiring.Component):
 
                 # While sending the payload, we'll essentially connect
                 # our stream directly through to the ULPI transmitter.
-                m.d.comb += self.stream.bridge_to(self.tx)
+                m.d.comb += [
+                    self.tx.valid      .eq(self.stream.valid),
+                    self.tx.data       .eq(self.stream.p.data),
+                    self.stream.ready  .eq(self.tx.ready),
+                ]
 
                 # We'll stop sending once the packet ends, and move on to our CRC.
-                with m.If(self.tx.ready & (self.stream.last | ~self.stream.valid)):
+                with m.If(self.tx.ready & (self.stream.p.last | ~self.stream.valid)):
                     m.next = 'SEND_CRC_FIRST'
 
 

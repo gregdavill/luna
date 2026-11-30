@@ -8,6 +8,7 @@
 from amaranth               import *
 
 from ..usb2.request         import USBRequestHandler
+from ...stream              import stream_eq
 
 
 class ControlRequestHandler(USBRequestHandler):
@@ -56,7 +57,7 @@ class ControlRequestHandler(USBRequestHandler):
 
         # Connect our transmitter up to the output stream...
         m.d.comb += [
-            transmitter.stream          .attach(self.interface.tx),
+            *stream_eq(self.interface.tx, transmitter.stream),
             Cat(transmitter.data[0:length]).eq(data),
             transmitter.max_length      .eq(length)
         ]

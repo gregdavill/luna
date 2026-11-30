@@ -134,8 +134,12 @@ class USBIntegratedLogicAnalyzer(Elaboratable):
 
         # Connect up our I/O and our ILA streams.
         m.d.comb += [
-            stream_ep.stream  .stream_eq(self.ila.stream),
-            usb.connect       .eq(connect)
+            stream_ep.stream.valid    .eq(self.ila.stream.valid),
+            stream_ep.stream.p.first  .eq(self.ila.stream.first),
+            stream_ep.stream.p.last   .eq(self.ila.stream.last),
+            stream_ep.stream.p.data   .eq(self.ila.stream.payload),
+            self.ila.stream.ready     .eq(stream_ep.stream.ready),
+            usb.connect               .eq(connect)
         ]
 
         return m

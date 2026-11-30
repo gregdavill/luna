@@ -6,12 +6,11 @@
 
 """ Pre-made gateware that implements CDC-ACM serial. """
 
-from amaranth                          import Elaboratable, Module, Signal
-from amaranth.lib        import wiring
-from amaranth.lib.wiring import In, Out, connect, flipped
+from amaranth                          import Elaboratable, Module, Signal, unsigned
+from amaranth.lib                      import stream, wiring
+from amaranth.lib.wiring               import In, Out, connect, flipped
 
-from ...stream                         import StreamInterface
-from ...stream.future                  import stream_port, luna_stream
+from ...stream.future                  import Packet
 from ..usb2.device                     import USBDevice
 from ..usb2.request                    import USBRequestHandler, StallOnlyRequestHandler
 from ..usb2.endpoints.stream           import USBStreamInEndpoint, USBStreamOutEndpoint
@@ -73,10 +72,12 @@ class USBSerialDevice(wiring.Component):
     connect: Signal(), input
         When asserted, the USB-to-serial device will be presented to the host
         and allowed to communicate.
-    rx: StreamInterface(), output stream
-        A stream carrying data received from the host.
-    tx: StreamInterface(), input stream
-        A stream carrying data to be transmitted to the host.
+    rx: amaranth.lib.stream.Interface, output stream
+        A stream carrying data received from the host, as :class:`~luna.gateware.stream.future.Packet`
+        payloads (see :class:`USBStreamOutEndpoint`).
+    tx: amaranth.lib.stream.Interface, input stream
+        A stream carrying data to be transmitted to the host, as Packet payloads (see
+        :class:`USBStreamInEndpoint`).
 
     Parameters
     ----------
@@ -97,11 +98,8 @@ class USBSerialDevice(wiring.Component):
 
     max_packet_size: int in {64, 246, 512}, optional
         The maximum packet size for communications.
-    stream_api: "luna" or "amaranth"
-        Whether :attr:``rx`` and :attr:``tx`` are LUNA streams (the default) or ``amaranth.lib.stream``
-        streams of :class:`~luna.gateware.stream.future.Packet` payloads (``first``, ``last`` and ``data``).
     end: bool
-        With ``stream_api="amaranth"``: whether the payloads have an ``end`` flag. :attr:``rx`` then
+        Whether the payloads have an ``end`` flag. :attr:``rx`` then
         delivers each zero-length packet from the host as an ``end`` beat, and an ``end`` beat on
         :attr:``tx`` ends the transfer to the host (see :class:`USBStreamOutEndpoint` and
         :class:`USBStreamInEndpoint`).
@@ -113,7 +111,7 @@ class USBSerialDevice(wiring.Component):
     def __init__(self, *, bus, idVendor, idProduct,
             manufacturer_string="LUNA",
             product_string="USB-to-serial",
-            serial_number="", max_packet_size=64, stream_api="luna", end=False):
+            serial_number="", max_packet_size=64, end=False):
 
         self._bus                 = bus
         self._idVendor            = idVendor
@@ -122,13 +120,12 @@ class USBSerialDevice(wiring.Component):
         self._product_string      = product_string
         self._serial_number       = serial_number
         self._max_packet_size     = max_packet_size
-        self._stream_api          = stream_api
         self._end                 = end
 
         super().__init__({
             "connect":  In(1),
-            "rx":       stream_port(Out, stream_api=stream_api, end=end),
-            "tx":       stream_port(In, stream_api=stream_api, end=end),
+            "rx":       Out(stream.Signature(Packet(unsigned(8), end=end))),
+            "tx":       In(stream.Signature(Packet(unsigned(8), end=end))),
         })
 
 
@@ -237,14 +234,11 @@ class USBSerialDevice(wiring.Component):
         )
         usb.add_endpoint(serial_status_ep)
 
-        # With `end`, our data endpoints' streams are Amaranth streams with `end`, like ours.
-        data_streams = {"stream_api": "amaranth", "end": True} if self._end else {}
-
         # Create an endpoint for serial rx...
         serial_rx_endpoint = USBStreamOutEndpoint(
             endpoint_number=self._DATA_ENDPOINT_NUMBER,
             max_packet_size=self._max_packet_size,
-            **data_streams
+            end=self._end
         )
         usb.add_endpoint(serial_rx_endpoint)
 
@@ -252,22 +246,13 @@ class USBSerialDevice(wiring.Component):
         serial_tx_endpoint = USBStreamInEndpoint(
             endpoint_number=self._DATA_ENDPOINT_NUMBER,
             max_packet_size=self._max_packet_size,
-            **data_streams
+            end=self._end
         )
         usb.add_endpoint(serial_tx_endpoint)
 
         # Connect up our I/O.
-        if self._end:
-            connect(m, flipped(self.tx), serial_tx_endpoint.stream)
-            connect(m, serial_rx_endpoint.stream, flipped(self.rx))
-            m.d.comb += usb.connect.eq(self.connect)
-        else:
-            tx = luna_stream(m, self.tx, stream_api=self._stream_api, name="tx")
-            rx = luna_stream(m, self.rx, stream_api=self._stream_api, name="rx")
-            m.d.comb += [
-                serial_tx_endpoint.stream  .stream_eq(tx),
-                rx                         .stream_eq(serial_rx_endpoint.stream),
-                usb.connect                .eq(self.connect)
-            ]
+        connect(m, flipped(self.tx), serial_tx_endpoint.stream)
+        connect(m, serial_rx_endpoint.stream, flipped(self.rx))
+        m.d.comb += usb.connect.eq(self.connect)
 
         return m

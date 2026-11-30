@@ -7,8 +7,28 @@
 """ Core stream definitions. """
 
 from amaranth          import Elaboratable, Signal, Module
+from amaranth.hdl      import Const
 from amaranth.lib      import wiring
 from amaranth.lib.wiring import In, Out
+
+
+def stream_eq(sink, source, *, ready=True):
+    """ Statements that drive the stream ``sink`` from the stream ``source``.
+
+    ``valid`` and ``payload`` are driven forward, and, unless ``ready`` is false (a read-only tap of
+    ``source``), ``ready`` back. A member that's a constant on the side it would be driven on (an
+    always-ready stream's ``ready``, or an always-valid one's ``valid``) is skipped.
+
+    For connections that are conditional (made in an ``m.If``, or an FSM state), which
+    :func:`amaranth.lib.wiring.connect` can't make.
+    """
+    statements = []
+    if not isinstance(sink.valid, Const):
+        statements.append(sink.valid.eq(source.valid))
+    statements.append(sink.payload.eq(source.payload))
+    if ready and not isinstance(source.ready, Const):
+        statements.append(source.ready.eq(sink.ready))
+    return statements
 
 
 class StreamInterface(wiring.PureInterface):

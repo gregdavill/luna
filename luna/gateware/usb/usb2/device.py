@@ -17,6 +17,7 @@ from amaranth.lib        import wiring
 from amaranth.lib.wiring import In, Out
 from amaranth.lib.wiring import connect, flipped
 from ...utils                  import unflipped
+from ...stream                 import stream_eq
 from usb_protocol.emitters     import DeviceDescriptorCollection
 
 from ...interface.ulpi         import UTMITranslator
@@ -334,7 +335,7 @@ class USBDevice(wiring.Component):
             endpoint_collection.rx_pid_toggle          .eq(receiver.active_pid[3]),
 
             # Transmit interface.
-            endpoint_collection.tx                     .attach(transmitter.stream),
+            *stream_eq(transmitter.stream, endpoint_collection.tx),
             handshake_generator.issue_ack              .eq(endpoint_collection.handshakes_out.ack),
             handshake_generator.issue_nak              .eq(endpoint_collection.handshakes_out.nak),
             handshake_generator.issue_stall            .eq(endpoint_collection.handshakes_out.stall),
