@@ -6,13 +6,14 @@
 """ Low-level USB3 transciever gateware -- control transfer components. """
 
 from amaranth import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out, connect, flipped
 
 from usb_protocol.emitters    import DeviceDescriptorCollection
 from usb_protocol.types       import USBRequestType, USBDirection
 
-from ...stream                import SuperSpeedStreamInterface
+from ....stream               import stream_eq
+from ....stream.future        import Packet
 from ..protocol.endpoint      import SuperSpeedEndpointInterface
 from ..application.request    import SuperSpeedRequestHandlerInterface, SuperSpeedSetupDecoder
 from ..application.request    import SuperSpeedRequestHandlerMultiplexer, StallOnlyRequestHandler
@@ -108,7 +109,7 @@ class USB3ControlEndpoint(wiring.Component):
         #
         m.submodules.setup_decoder = setup_decoder = SuperSpeedSetupDecoder()
         m.d.comb += [
-            setup_decoder.sink       .tap(interface.rx),
+            *stream_eq(setup_decoder.sink, interface.rx, ready=False),
             setup_decoder.header_in  .eq(interface.rx_header),
 
         ]
@@ -149,13 +150,14 @@ class USB3ControlEndpoint(wiring.Component):
         # with handshakes that go on through both multiplexers (125MHz timing).
         m.d.ss += [
             request_interface.rx.valid     .eq(0),
+            request_interface.rx.p.mask    .eq(0),
             request_interface.rx_complete  .eq(0),
             request_interface.rx_invalid   .eq(0),
             request_interface.rx_header    .eq(interface.rx_header),
         ]
         with m.If(interface.rx_header.endpoint_number == self._endpoint_number):
             m.d.ss += [
-                request_interface.rx           .tap(interface.rx),
+                *stream_eq(request_interface.rx, interface.rx, ready=False),
                 request_interface.rx_complete  .eq(interface.rx_complete),
                 request_interface.rx_invalid   .eq(interface.rx_invalid),
             ]
@@ -193,26 +195,26 @@ class USB3ControlEndpoint(wiring.Component):
         #
         tx_in       = request_interface.tx
         tx_out      = interface.tx
-        skid        = SuperSpeedStreamInterface()
+        skid        = stream.Signature(Packet(unsigned(32), mask=4)).create()
         skid_length = Signal.like(interface.tx_length)
         skid_full   = Signal()
         m.d.comb += tx_in.ready.eq(~skid_full)
 
-        with m.If(~tx_out.valid.any() | tx_out.ready):
+        with m.If(~tx_out.valid | tx_out.ready):
             with m.If(skid_full):
                 m.d.ss += [
-                    tx_out               .stream_eq(skid, omit={'ready'}),
+                    *stream_eq(tx_out, skid, ready=False),
                     interface.tx_length  .eq(skid_length),
                     skid_full            .eq(0),
                 ]
             with m.Else():
                 m.d.ss += [
-                    tx_out               .stream_eq(tx_in, omit={'ready'}),
+                    *stream_eq(tx_out, tx_in, ready=False),
                     interface.tx_length  .eq(request_interface.tx_length),
                 ]
-        with m.Elif(tx_in.valid.any() & ~skid_full):
+        with m.Elif(tx_in.valid & ~skid_full):
             m.d.ss += [
-                skid                     .stream_eq(tx_in, omit={'ready'}),
+                *stream_eq(skid, tx_in, ready=False),
                 skid_length              .eq(request_interface.tx_length),
                 skid_full                .eq(1),
             ]
@@ -220,7 +222,7 @@ class USB3ControlEndpoint(wiring.Component):
         # A SETUP abandons the request in progress: drop any of its words still buffered here, as
         # the standard request handler drops its own.
         with m.If(setup_decoder.packet.received):
-            m.d.ss += [tx_out.valid.eq(0), skid_full.eq(0)]
+            m.d.ss += [tx_out.valid.eq(0), tx_out.p.mask.eq(0), skid_full.eq(0)]
 
 
         #

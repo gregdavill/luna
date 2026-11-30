@@ -6,11 +6,12 @@
 """ Control-request interfacing and gateware for USB3. """
 
 from amaranth               import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ...request             import SetupPacket
-from ...stream              import SuperSpeedStreamInterface
+from ....stream             import stream_eq
+from ....stream.future      import Packet
 from ..protocol.transaction import HandshakeGeneratorInterface, HandshakeReceiverInterface
 from ..protocol.data        import DataHeaderPacket
 
@@ -30,7 +31,7 @@ class SuperSpeedRequestHandlerInterface(wiring.PureInterface):
         Strobe; pulsed when a STATUS token is received. The device should respond with a handshake;
         typically either an ACK or a STALL.
 
-    rx: SuperSpeedStreamInterface(), input stream to handler
+    rx: amaranth.lib.stream.Interface, input stream to handler
         A stream containing any data received as part af an OUT request. Its ``ready`` is ignored.
     rx_complete: Signal(), input to handler
         Strobes after successful data receipt. Like most USB data, the packet data cannot be considered
@@ -39,7 +40,7 @@ class SuperSpeedRequestHandlerInterface(wiring.PureInterface):
         Strobes after an invalid data receipt. Indicates that the most recently received packet was
         corrupted; and should be discarded as invalid.
 
-    tx: SuperSpeedStreamInterface(), output stream from handler
+    tx: amaranth.lib.stream.Interface, output stream from handler
         Should be driven to provide data in response to :attr:``data_requested``. On the same cycle as
         this stream becomes valid, :attr:``tx_length`` and :attr:``tx_sequence_number`` must be valid.
     tx_length: Signal(range(1024 + 1)), output
@@ -86,13 +87,13 @@ class SuperSpeedRequestHandlerInterface(wiring.PureInterface):
                 "status_requested":          Out(1),
 
                 # Receiver interface.
-                "rx":                        Out(SuperSpeedStreamInterface.Signature()),
+                "rx":                        Out(stream.Signature(Packet(unsigned(32), mask=4))),
                 "rx_complete":               Out(1),
                 "rx_invalid":                Out(1),
                 "rx_header":                 Out(DataHeaderPacket.get_layout()),
 
                 # Transmitter interface.
-                "tx":                        In(SuperSpeedStreamInterface.Signature()),
+                "tx":                        In(stream.Signature(Packet(unsigned(32), mask=4))),
                 "tx_length":                 In(range(SuperSpeedRequestHandlerInterface.MAX_PACKET_LENGTH + 1)),
                 "tx_sequence_number":        In(5),
 
@@ -130,7 +131,7 @@ class SuperSpeedSetupDecoder(wiring.Component):
 
     Attributes
     -----------
-    sink: SuperSpeedStreamInterface(), input stream [read-only]
+    sink: amaranth.lib.stream.Interface, input stream [read-only]
         Packet interface that carres in new data packets. Results should be considered questionable
         until :attr:``packet_good`` or :attr:``packet_bad`` are strobed.
 
@@ -149,7 +150,7 @@ class SuperSpeedSetupDecoder(wiring.Component):
     def __init__(self):
 
         super().__init__({
-            "sink":                  In(SuperSpeedStreamInterface.Signature()),
+            "sink":                  In(stream.Signature(Packet(unsigned(32), mask=4))),
             "rx_good":               In(1),
             "rx_bad":                In(1),
             "header_in":             In(DataHeaderPacket.get_layout()),
@@ -174,23 +175,23 @@ class SuperSpeedSetupDecoder(wiring.Component):
             # WAIT_FOR_FIRST -- we're waiting for the first word of a setup packet;
             # which we'll handle on receipt.
             with m.State("WAIT_FOR_FIRST"):
-                packet_starting = self.sink.valid.all() & self.sink.first
+                packet_starting = self.sink.p.mask.all() & self.sink.p.first
                 packet_is_setup = (self.header_in.setup)
 
                 # Once we see the start of a new setup packet, parse it, and move to the second word.
                 with m.If(packet_starting & packet_is_setup):
-                    m.d.ss += packet.as_value().word_select(0, 32).eq(self.sink.data)
+                    m.d.ss += packet.as_value().word_select(0, 32).eq(self.sink.p.data)
                     m.next = "PARSE_SECOND"
 
             # PARSE_SECOND -- handle the second and last packet, which contains the remainder of
             # our setup data.
             with m.State("PARSE_SECOND"):
 
-                with m.If(self.sink.valid.all()):
+                with m.If(self.sink.p.mask.all()):
 
                     # This should be our last word; parse it.
-                    with m.If(self.sink.last):
-                        m.d.ss += packet.as_value().word_select(1, 32).eq(self.sink.data)
+                    with m.If(self.sink.p.last):
+                        m.d.ss += packet.as_value().word_select(1, 32).eq(self.sink.p.data)
                         m.next = "WAIT_FOR_VALID"
 
                     # If this wasn't our last word, something's gone very wrong.
@@ -321,7 +322,7 @@ class SuperSpeedRequestHandlerMultiplexer(wiring.Component):
                 interface.status_requested       .eq(shared.status_requested),
 
                 # Receiver inputs.
-                interface.rx                     .tap(shared.rx),
+                *stream_eq(interface.rx, shared.rx, ready=False),
                 interface.rx_complete            .eq(shared.rx_complete),
                 interface.rx_invalid             .eq(shared.rx_invalid),
                 interface.rx_header              .eq(shared.rx_header),
@@ -359,9 +360,9 @@ class SuperSpeedRequestHandlerMultiplexer(wiring.Component):
             # If the transmit interface is valid, connect it up to our endpoint.
             # The latest assignment will win; so we can treat these all as a parallel 'if's
             # and still get an appropriate priority encoder.
-            with m.If(interface.tx.valid.any()):
+            with m.If(interface.tx.valid):
                 m.d.comb += [
-                    shared.tx                  .stream_eq(interface.tx),
+                    *stream_eq(shared.tx, interface.tx),
                     shared.tx_sequence_number  .eq(interface.tx_sequence_number),
                     shared.tx_length           .eq(interface.tx_length)
                 ]

@@ -6,7 +6,7 @@
 """ Packet transmission handling gateware. """
 
 from amaranth                      import *
-from amaranth.lib                 import wiring
+from amaranth.lib                 import stream, wiring
 from amaranth.lib.wiring          import In, Out
 from usb_protocol.types.superspeed import LinkCommand, HeaderPacketType
 
@@ -14,7 +14,9 @@ from .header                       import HeaderPacket, HeaderQueue
 from .crc                          import compute_usb_crc5, HeaderPacketCRC, DataPacketPayloadCRC
 from .command                      import LinkCommandDetector
 from ..physical.coding             import SHP, SDP, EPF, END, EDB, get_word_for_symbols
-from ...stream                     import USBRawSuperSpeedStream, SuperSpeedStreamInterface
+from ...stream                     import USBRawSuperSpeedStream
+from ....stream                    import stream_eq
+from ....stream.future             import Packet
 
 
 
@@ -35,7 +37,7 @@ class RawPacketTransmitter(wiring.Component):
         The header packet to be sent. The CRC fields do not need to be valid, and will
         be ignored and replaced with a computed CRC. If the header packet is of type data,
         :attr:``data_sink`` will be allowed to provide a follow-up Data Packet Payload.
-    data_sink: SuperSpeedStreamInterface(), input stream
+    data_sink: amaranth.lib.stream.Interface, input stream
         If the provided :attr:``header`` is a Data Header, and :attr:``data_sink`` is valid
         when the packet's transmission is sent, this data stream will be used to provide a
         follow-up Data Packet Payload.
@@ -51,7 +53,7 @@ class RawPacketTransmitter(wiring.Component):
 
     # Packet data in.
     header:    In(HeaderPacket.get_layout())
-    data_sink: In(SuperSpeedStreamInterface.Signature())
+    data_sink: In(stream.Signature(Packet(unsigned(32), mask=4)))
 
     generate:  In(1)
     done:      Out(1)
@@ -80,12 +82,12 @@ class RawPacketTransmitter(wiring.Component):
         # CRC-32, for payload packets
         m.submodules.crc32 = crc32 = DataPacketPayloadCRC()
         m.d.comb += [
-            crc32.data_input    .eq(self.data_sink.data),
+            crc32.data_input    .eq(self.data_sink.p.data),
 
             # Advance our CRC32 whenever we accept data from our sink,
             # according to how many bytes are currently valid.
-            crc32.valid         .eq(data_sink.valid),
-            crc32.advance       .eq(data_sink.valid.any() & data_sink.ready),
+            crc32.valid         .eq(data_sink.p.mask),
+            crc32.advance       .eq(data_sink.valid & data_sink.ready),
         ]
 
 
@@ -97,8 +99,8 @@ class RawPacketTransmitter(wiring.Component):
         # a single cycle ago. This allows us to compute our CRC before we need to send it;
         # which is important, as a CRC can start in the middle of a word (and thus needs to
         # factor in data available the same cycle as the CRC is sent).
-        pipelined_data_word  = Signal.like(self.data_sink.data)
-        pipelined_data_valid = Signal.like(self.data_sink.valid)
+        pipelined_data_word  = Signal.like(self.data_sink.p.data)
+        pipelined_data_valid = Signal.like(self.data_sink.p.mask)
 
         # Store whether our packet is a ZLP.
         packet_is_zlp = Signal()
@@ -222,8 +224,8 @@ class RawPacketTransmitter(wiring.Component):
 
                         # Capture the first word of our data-to-send into our pipeline...
                         m.d.ss   += [
-                            pipelined_data_word   .eq(self.data_sink.data),
-                            pipelined_data_valid  .eq(self.data_sink.valid)
+                            pipelined_data_word   .eq(self.data_sink.p.data),
+                            pipelined_data_valid  .eq(self.data_sink.p.mask)
                         ]
 
                         # ... and accept that data, so our sender moves on to the next word.
@@ -231,7 +233,7 @@ class RawPacketTransmitter(wiring.Component):
 
                         # ... and as long as we didn't just capture the last word, start the actual
                         # payload transmission.
-                        with m.If(~self.data_sink.last):
+                        with m.If(~self.data_sink.p.last):
                             m.next = "SEND_PAYLOAD"
 
                         # If we -did- just capture the last word, we can skip to our last-word handler.
@@ -254,14 +256,14 @@ class RawPacketTransmitter(wiring.Component):
                 with m.If(source.ready):
                     m.d.comb += self.data_sink.ready.eq(1)
                     m.d.ss   += [
-                        pipelined_data_word   .eq(self.data_sink.data),
-                        pipelined_data_valid  .eq(self.data_sink.valid)
+                        pipelined_data_word   .eq(self.data_sink.p.data),
+                        pipelined_data_valid  .eq(self.data_sink.p.mask)
                     ]
 
                     # When we're finally receiving our last packet, we're also finished computing our CRC.
                     # This means we can move on safely to sending our pipelined word; knowing we're ready to
                     # send part of our CRC if the last word isn't fully aligned.
-                    with m.If(data_sink.last):
+                    with m.If(data_sink.p.last):
                         m.next = "SEND_LAST_WORD"
 
 
@@ -434,7 +436,7 @@ class PacketTransmitter(wiring.Component):
 
     queue: HeaderQueue(), input stream
         Stream of header packets received received from the protocol layer to be transmitted.
-    data_sink: SuperSpeedStreamInterface(), input stream
+    data_sink: amaranth.lib.stream.Interface, input stream
         Stream of data packet payloads, following data header packets in :attr:``queue``.
 
     link_command_received: Signal(), output
@@ -485,7 +487,7 @@ class PacketTransmitter(wiring.Component):
 
             # Protocol layer interface.
             "queue":                 In(HeaderQueue.Signature()),
-            "data_sink":             In(SuperSpeedStreamInterface.Signature()),
+            "data_sink":             In(stream.Signature(Packet(unsigned(32), mask=4))),
 
             # Event interface.
             "link_command_received": Out(1),
@@ -619,7 +621,7 @@ class PacketTransmitter(wiring.Component):
         m.submodules.packet_tx = packet_tx = RawPacketTransmitter()
         m.d.comb += [
             packet_tx.header     .eq(HeaderPacket(buffers[read_pointer])),
-            packet_tx.data_sink  .stream_eq(self.data_sink),
+            *stream_eq(packet_tx.data_sink, self.data_sink),
             self.source          .stream_eq(packet_tx.source)
         ]
 

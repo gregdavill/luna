@@ -19,18 +19,18 @@ class SuperSpeedSetupDecoderTest(LunaSSGatewareTestCase):
 
         # Mark our data as always valid SETUP data.
         yield dut.header_in.setup.eq(1)
-        yield sink.valid.eq(0b1111)
+        yield sink.valid.eq((0b1111) != 0); yield sink.p.mask.eq(0b1111)
 
         # Provide our first word...
-        yield sink.first.eq(1)
-        yield sink.last .eq(0)
-        yield sink.data .eq(0x2211AAC1)
+        yield sink.p.first.eq(1)
+        yield sink.p.last .eq(0)
+        yield sink.p.data .eq(0x2211AAC1)
         yield
 
         # ... then our second ...
-        yield sink.first.eq(0)
-        yield sink.last .eq(1)
-        yield sink.data .eq(0x00043344)
+        yield sink.p.first.eq(0)
+        yield sink.p.last .eq(1)
+        yield sink.p.data .eq(0x00043344)
         yield
 
         # ... then mark our packet as good.

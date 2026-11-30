@@ -17,6 +17,7 @@ from luna.gateware.usb.usb3.protocol.transaction  import TransactionPacketGenera
 from luna.gateware.usb.usb3.link.data             import DataPacketTransmitter, DataHeaderPacket
 from luna.gateware.usb.usb3.endpoints.stream      import SuperSpeedStreamInEndpoint
 from luna.gateware.usb.usb3.endpoints.isochronous import SuperSpeedIsochronousStreamInEndpoint
+from luna.gateware.stream import stream_eq
 
 MPS = 64
 CONTROL_EP, BULK_EP, ISO_EP = 0, 1, 3
@@ -60,7 +61,7 @@ class TransmitTop(Elaboratable):
         m.submodules.transmitter = self.transmitter = transmitter = DataPacketTransmitter()
         shared = mux.shared
         m.d.comb += [
-            transmitter.data_sink            .stream_eq(shared.tx),
+            *stream_eq(transmitter.data_sink, shared.tx),
             transmitter.send_zlp             .eq(shared.tx_zlp),
             transmitter.sequence_number      .eq(shared.tx_sequence_number),
             transmitter.endpoint_number      .eq(shared.tx_endpoint_number),
@@ -76,7 +77,8 @@ class TransmitTop(Elaboratable):
 
         for endpoint, number in ((iso, ISO_EP), (bulk, BULK_EP)):
             counter = Signal(32, init=BASE[number])
-            m.d.comb += [endpoint.stream.data.eq(counter), endpoint.stream.valid.eq(0b1111)]
+            m.d.comb += [endpoint.stream.p.data.eq(counter), endpoint.stream.valid.eq(1),
+                         endpoint.stream.p.mask.eq(0b1111)]
             with m.If(endpoint.stream.ready):
                 m.d.ss += counter.eq(counter + 1)
         m.d.comb += [
@@ -100,12 +102,12 @@ def transmit(iso_first):
 
         async def step():
             if control_words:
-                ctx.set(control.valid, 0b1111)
-                ctx.set(control.data, control_words[0])
-                ctx.set(control.first, len(control_words) == 2)
-                ctx.set(control.last, len(control_words) == 1)
+                ctx.set(control.valid, 1); ctx.set(control.p.mask, 0b1111)
+                ctx.set(control.p.data, control_words[0])
+                ctx.set(control.p.first, len(control_words) == 2)
+                ctx.set(control.p.last, len(control_words) == 1)
             else:
-                ctx.set(control.valid, 0)
+                ctx.set(control.valid, 0); ctx.set(control.p.mask, 0)
             taken = ctx.get(control.valid) and ctx.get(control.ready)
             await ctx.tick("ss")
             if taken:
@@ -115,8 +117,8 @@ def transmit(iso_first):
                 headers.append((ctx.get(header.endpoint_number), ctx.get(header.data_sequence),
                     ctx.get(header.data_length)))
             if ctx.get(top.transmitter.data_source.valid):
-                current.append(ctx.get(top.transmitter.data_source.data))
-                if ctx.get(top.transmitter.data_source.last):
+                current.append(ctx.get(top.transmitter.data_source.p.data))
+                if ctx.get(top.transmitter.data_source.p.last):
                     payloads.append(list(current))
                     current.clear()
 

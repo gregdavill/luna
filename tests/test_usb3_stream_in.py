@@ -22,14 +22,11 @@ class Bench:
     """ Per-cycle models of the endpoint's surroundings; a `host(bench, cycle)` callable decides
     the ACKs. """
     def __init__(self, *, max_burst=4, backpressure=0.0, source_words=None, last_at=None, seed=1, script=None):
-        # `script`: instead of the counter stream, these (data, mask, last, end) beats, on an
-        # Amaranth stream with `end`.
+        # `script`: instead of the counter stream, these (data, mask, last, end) beats, on a stream
+        # with `end`.
         self.script = script
-        if script is None:
-            self.dut = SuperSpeedStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS, max_burst=max_burst)
-        else:
-            self.dut = SuperSpeedStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS, max_burst=max_burst,
-                                                  stream_api="amaranth", end=True)
+        self.dut = SuperSpeedStreamInEndpoint(endpoint_number=EP, max_packet_size=MPS, max_burst=max_burst,
+                                              end=script is not None)
         self.rng = random.Random(seed)
         self.backpressure = backpressure
         self.source_words = source_words      # None: endless counter stream
@@ -60,9 +57,10 @@ class Bench:
             else:
                 # Source: counter words.
                 more = self.source_enabled and (self.source_words is None or self.word < self.source_words)
-                ctx.set(dut.stream.valid, 0b1111 if more else 0)
-                ctx.set(dut.stream.data, self.word)
-                ctx.set(dut.stream.last, int(self.word in self.last_at))
+                ctx.set(dut.stream.valid, int(more))
+                ctx.set(dut.stream.p.mask, 0b1111 if more else 0)
+                ctx.set(dut.stream.p.data, self.word)
+                ctx.set(dut.stream.p.last, int(self.word in self.last_at))
             # Transmitter model: idle 2 cycles after a packet; back-pressure.
             ready = int(self.rng.random() >= self.backpressure)
             ctx.set(iface.tx.ready, ready)
@@ -99,12 +97,12 @@ class Bench:
                 self.packets.append((ctx.get(iface.tx_sequence_number), [], 0))
                 self._idle_hold = 3
             if valid and ready:
-                if ctx.get(iface.tx.first):
+                if ctx.get(iface.tx.p.first):
                     assert self._cur is None, "packet started inside a packet"
                     self._cur = (ctx.get(iface.tx_sequence_number), [], ctx.get(iface.tx_length))
                 assert self._cur is not None, "data outside a packet"
-                self._cur[1].append(ctx.get(iface.tx.data))
-                if ctx.get(iface.tx.last):
+                self._cur[1].append(ctx.get(iface.tx.p.data))
+                if ctx.get(iface.tx.p.last):
                     self.packets.append(self._cur)
                     self._cur, self._idle_hold = None, 2
             elif self._idle_hold and not valid:

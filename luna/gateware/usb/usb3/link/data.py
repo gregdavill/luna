@@ -6,7 +6,7 @@
 """ Data Packet Payload (DPP) management gateware. """
 
 from amaranth import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from usb_protocol.types import USBDirection
@@ -16,7 +16,9 @@ from .crc              import HeaderPacketCRC, DataPacketPayloadCRC, compute_usb
 from .header           import HeaderPacket, HeaderQueue
 
 from ..physical.coding import SHP, SDP, EPF, stream_matches_symbols
-from ...stream         import USBRawSuperSpeedStream, SuperSpeedStreamInterface
+from ...stream         import USBRawSuperSpeedStream
+from ....stream        import stream_eq
+from ....stream.future import Packet
 
 
 class DataHeaderPacket(HeaderPacket):
@@ -70,8 +72,9 @@ class DataPacketReceiver(wiring.Component):
         to be received.
     new_header: Signal(), output
         Strobe; indicates that :attr:``header`` has been updated.
-    source: StreamInterface(), output stream
-        A stream carrying the data received. Note that the data is not fully validated until
+    source: amaranth.lib.stream.Interface, output stream
+        A stream carrying the data received, as :class:`~luna.gateware.stream.future.Packet` payloads
+        with a 4-bit ``mask`` of the valid bytes of each word. Note that the data is not fully validated until
         the packet has been fully received; so this cannot be assumed
 
     packet_good: Signal(), output
@@ -87,7 +90,7 @@ class DataPacketReceiver(wiring.Component):
     # Header and data output.
     header:      Out(DataHeaderPacket.get_layout())
     new_header:  Out(1)
-    source:      Out(SuperSpeedStreamInterface.Signature())
+    source:      Out(stream.Signature(Packet(unsigned(32), mask=4)))
 
     # State indications.
     packet_good: Out(1)
@@ -99,6 +102,14 @@ class DataPacketReceiver(wiring.Component):
 
         sink   = self.sink
         source = self.source
+
+        # Our stream's `first` is a register of its own (the rest of its payload is combinational),
+        # and its `valid` follows its byte mask.
+        source_first = Signal()
+        m.d.comb += [
+            source.p.first  .eq(source_first),
+            source.valid    .eq(source.p.mask.any()),
+        ]
 
         # Store our header packet in progress; which we'll output only once it's been validated.
         # We'll store it our generic way; and then refine it as our data becomes valid.
@@ -207,7 +218,7 @@ class DataPacketReceiver(wiring.Component):
                         data_bytes_remaining  .eq(header.dw1[16:]),
 
                         # Mark the next packet as the first packet in our stream.
-                        source.first          .eq(1)
+                        source_first          .eq(1)
                     ]
 
                     # A zero-length DPP is just its CRC-32 [USB3.2r1: 7.2.1.2.2], in the next word;
@@ -229,33 +240,33 @@ class DataPacketReceiver(wiring.Component):
             with m.State("RECEIVE_PAYLOAD"):
                 m.d.comb += [
                     # Pass through most our data directly.
-                    source.data         .eq(sink.data),
+                    source.p.data       .eq(sink.data),
 
                     # Manage each of our byte-valid bits directly.
-                    source.valid[0]     .eq((data_bytes_remaining > 0) & sink.valid),
-                    source.valid[1]     .eq((data_bytes_remaining > 1) & sink.valid),
-                    source.valid[2]     .eq((data_bytes_remaining > 2) & sink.valid),
-                    source.valid[3]     .eq((data_bytes_remaining > 3) & sink.valid),
+                    source.p.mask[0]    .eq((data_bytes_remaining > 0) & sink.valid),
+                    source.p.mask[1]    .eq((data_bytes_remaining > 1) & sink.valid),
+                    source.p.mask[2]    .eq((data_bytes_remaining > 2) & sink.valid),
+                    source.p.mask[3]    .eq((data_bytes_remaining > 3) & sink.valid),
 
                     # Advance our CRC according to how many bytes are currently valid.
-                    crc32.advance_word  .eq(source.valid == 0b1111),
-                    crc32.advance_3B    .eq(source.valid == 0b0111),
-                    crc32.advance_2B    .eq(source.valid == 0b0011),
-                    crc32.advance_1B    .eq(source.valid == 0b0001),
+                    crc32.advance_word  .eq(source.p.mask == 0b1111),
+                    crc32.advance_3B    .eq(source.p.mask == 0b0111),
+                    crc32.advance_2B    .eq(source.p.mask == 0b0011),
+                    crc32.advance_1B    .eq(source.p.mask == 0b0001),
 
                     # Mark this packet as the last one if we've a word or less remaining.
-                    source.last         .eq(data_bytes_remaining <= 4)
+                    source.p.last       .eq(data_bytes_remaining <= 4)
                 ]
 
                 with m.If(sink.valid):
                     # Once we've moved on, this is no longer our first word.
-                    m.d.ss += source.first.eq(0)
+                    m.d.ss += source_first.eq(0)
 
                     # If we see unexpected control codes in our data packet, bail out.
                     # Note that we'll only check for validity in positions we consider to have
                     # valid data; as we always expect our data packet payload to be followed by
                     # and "end of packet" set of control codes.
-                    with m.If((sink.ctrl & source.valid) != 0):
+                    with m.If((sink.ctrl & source.p.mask) != 0):
                         m.d.comb += self.packet_bad.eq(1)
                         m.next = "WAIT_FOR_HPSTART"
 
@@ -263,8 +274,8 @@ class DataPacketReceiver(wiring.Component):
                     # future states. This is necessary for CRC validation when we have a data payload
                     # that's not evenly divisible into words; see the instantiation of ``previous_word``.
                     m.d.ss += [
-                        previous_word   .eq(source.data),
-                        previous_valid  .eq(source.valid)
+                        previous_word   .eq(source.p.data),
+                        previous_valid  .eq(source.p.mask)
                     ]
 
                     # If we have another word to receive after this, decrement our count,
@@ -325,7 +336,7 @@ class DataPacketTransmitter(wiring.Component):
 
     Attributes
     ----------
-    data_sink: SuperSpeedStreamInterface(), input stream
+    data_sink: amaranth.lib.stream.Interface, input stream
         The data stream to be send as a data packet. The length of this stream should match thee
         length parameter.
     send_zlp: Signal(), input
@@ -350,14 +361,14 @@ class DataPacketTransmitter(wiring.Component):
         Indicates that we're ready to start a new data packet (or ZLP) on the next cycle.
     header_source: HeaderQueue(), output stream
         The data header packets to be sent.
-    data_source: SuperSpeedStreamInterface(), output stream
+    data_source: amaranth.lib.stream.Interface, output stream
         The data packet payloads to be sent, following their headers.
     """
 
     MAX_PACKET_SIZE = 1024
 
     # Input stream.
-    data_sink:       In(SuperSpeedStreamInterface.Signature())
+    data_sink:       In(stream.Signature(Packet(unsigned(32), mask=4)))
     send_zlp:        In(1)
 
     # Data parameters.
@@ -373,7 +384,7 @@ class DataPacketTransmitter(wiring.Component):
 
     # Output streams.
     header_source:   Out(HeaderQueue.Signature())
-    data_source:     Out(SuperSpeedStreamInterface.Signature())
+    data_source:     Out(stream.Signature(Packet(unsigned(32), mask=4)))
 
 
     def elaborate(self, platform):
@@ -398,18 +409,18 @@ class DataPacketTransmitter(wiring.Component):
         #
         # We'll keep this architecture; as later code is likely to want to more actively
         # control when data is passed through to the transmitter.
-        skid      = SuperSpeedStreamInterface()
+        skid      = stream.Signature(Packet(unsigned(32), mask=4)).create()
         skid_full = Signal()
-        main_free = ~data_source.valid.any() | data_source.ready
+        main_free = ~data_source.valid | data_source.ready
         m.d.comb += data_sink.ready.eq(~skid_full)
 
         with m.If(main_free):
             with m.If(skid_full):
-                m.d.ss += [data_source.stream_eq(skid, omit={'ready'}), skid_full.eq(0)]
+                m.d.ss += [*stream_eq(data_source, skid, ready=False), skid_full.eq(0)]
             with m.Else():
-                m.d.ss += data_source.stream_eq(data_sink, omit={'ready'})
-        with m.Elif(data_sink.valid.any() & ~skid_full):
-            m.d.ss += [skid.stream_eq(data_sink, omit={'ready'}), skid_full.eq(1)]
+                m.d.ss += stream_eq(data_source, data_sink, ready=False)
+        with m.Elif(data_sink.valid & ~skid_full):
+            m.d.ss += [*stream_eq(skid, data_sink, ready=False), skid_full.eq(1)]
 
 
         with m.FSM(domain="ss"):
@@ -428,7 +439,7 @@ class DataPacketTransmitter(wiring.Component):
                 m.d.comb += self.idle.eq(1)
 
                 # Once our data goes valid, begin sending our data.
-                with m.If(data_sink.valid.any()):
+                with m.If(data_sink.valid):
                     m.next = "SEND_HEADER"
 
                 with m.Elif(self.send_zlp):
@@ -464,7 +475,7 @@ class DataPacketTransmitter(wiring.Component):
             with m.State("SEND_PAYLOAD"):
 
                 # Once our packet is complete, we'll go back to idle.
-                with m.If(~data_sink.valid.any()):
+                with m.If(~data_sink.valid):
                     m.next = "WAIT_FOR_DATA"
 
 

@@ -17,7 +17,7 @@ from usb_protocol.emitters    import DeviceDescriptorCollection
 from ..application.request    import SuperSpeedRequestHandlerInterface
 from ..application.descriptor import GetDescriptorHandler
 
-from ...stream                import SuperSpeedStreamInterface
+from ....stream               import stream_eq
 from ...request.standard      import endpoint_bit, parse_configurations
 from ....utils                import falling_edge_detected
 
@@ -119,12 +119,10 @@ class StandardRequestHandler(wiring.Component):
 
         Parameters
         ----------
-        tx_stream: StreamInterface
-            The transmit stream to drive.
         data: Amaranth value, or equivalent, up to 32b
             The data to be transmitted.
-        valid_mask: Amaranth value, or equivalent, up to 4b
-            The valid mask for the data to be transmitted. Should be 0b0001, 0b0011, 0b0111, or 0b1111.
+        length: int
+            The number of bytes of ``data`` to be transmitted, from 1 to 4.
         """
 
         # Create a simple mapping of our valid bits to lengths.
@@ -137,12 +135,13 @@ class StandardRequestHandler(wiring.Component):
         tx_data  = Signal(32, name="simple_tx_data")
         m.d.ss   += tx_data.eq(data)
         m.d.comb += [
-            self.interface.tx.valid   .eq(tx_valid),
+            self.interface.tx.valid   .eq(tx_valid.any()),
+            self.interface.tx.p.mask  .eq(tx_valid),
 
-            self.interface.tx.first   .eq(1),
-            self.interface.tx.last    .eq(1),
+            self.interface.tx.p.first .eq(1),
+            self.interface.tx.p.last  .eq(1),
 
-            self.interface.tx.data    .eq(tx_data),
+            self.interface.tx.p.data  .eq(tx_data),
             self.interface.tx_length  .eq(length)
         ]
 
@@ -189,10 +188,7 @@ class StandardRequestHandler(wiring.Component):
         # Handler for Get Descriptor requests; responds with our various fixed descriptors. A new
         # SETUP abandons any descriptor still being sent: the generators don't restart mid-stream,
         # and the handler's output buffer would still hold the old descriptor's words.
-        get_descriptor_handler = GetDescriptorHandler(self.descriptors,
-            usb_domain  = "ss",
-            stream_type = SuperSpeedStreamInterface
-        )
+        get_descriptor_handler = GetDescriptorHandler(self.descriptors, usb_domain="ss")
         get_descriptor_handler = ResetInserter({"ss": setup.received})(get_descriptor_handler)
         m.submodules.get_descriptor = get_descriptor_handler
         m.d.comb += [
@@ -382,7 +378,7 @@ class StandardRequestHandler(wiring.Component):
             # GET_DESCRIPTOR -- The host is asking for a USB descriptor -- for us to "self describe".
             with request_state('GET_DESCRIPTOR'):
                 m.d.comb += [
-                    interface.tx                    .stream_eq(get_descriptor_handler.tx),
+                    *stream_eq(interface.tx, get_descriptor_handler.tx),
                     interface.tx_length             .eq(get_descriptor_handler.tx_length),
 
                     handshake_generator.send_stall  .eq(get_descriptor_handler.stall)
@@ -468,16 +464,16 @@ class StandardRequestHandler(wiring.Component):
             with request_state('SET_SEL'):
                 # Keep the latencies (6 bytes: U1SEL, U1PEL, U2SEL, U2PEL, little-endian).
                 sel_word = Signal()
-                with m.If(interface.rx.valid.any()):
+                with m.If(interface.rx.valid):
                     m.d.ss += sel_word.eq(1)
-                    with m.If(interface.rx.first | ~sel_word):
+                    with m.If(interface.rx.p.first | ~sel_word):
                         m.d.ss += [
-                            self.u1_sel  .eq(interface.rx.data[0:8]),
-                            self.u1_pel  .eq(interface.rx.data[8:16]),
-                            self.u2_sel  .eq(interface.rx.data[16:32]),
+                            self.u1_sel  .eq(interface.rx.p.data[0:8]),
+                            self.u1_pel  .eq(interface.rx.p.data[8:16]),
+                            self.u2_sel  .eq(interface.rx.p.data[16:32]),
                         ]
                     with m.Else():
-                        m.d.ss += self.u2_pel.eq(interface.rx.data[0:16])
+                        m.d.ss += self.u2_pel.eq(interface.rx.p.data[0:16])
 
                 # ACK the data that's coming in, once we get it.
                 data_received = falling_edge_detected(m, interface.rx.valid, domain="ss")

@@ -19,7 +19,8 @@ import unittest
 from amaranth import *
 from amaranth.sim import Simulator
 
-from luna.gateware.usb.stream import SuperSpeedStreamInterface
+from amaranth.lib import stream
+from luna.gateware.stream.future import Packet
 from luna.gateware.usb.usb3.device import USBSuperSpeedDevice
 from luna.gateware.usb.usb3.link.data import DataHeaderPacket
 from luna.gateware.usb.usb3.link.header import HeaderQueue
@@ -59,12 +60,12 @@ class LinkStub(Elaboratable):
     def __init__(self):
         self.header_sink               = HeaderQueue()  # device -> host
         self.header_source             = HeaderQueue()  # host -> device
-        self.data_source               = SuperSpeedStreamInterface()
+        self.data_source               = stream.Signature(Packet(unsigned(32), mask=4)).create()
         self.data_header_from_host     = DataHeaderPacket()
         self.data_source_complete      = Signal()
         self.data_source_invalid       = Signal()
         self.data_source_new_header    = Signal()
-        self.data_sink                 = SuperSpeedStreamInterface()
+        self.data_sink                 = stream.Signature(Packet(unsigned(32), mask=4)).create()
         self.data_sink_send_zlp        = Signal()
         self.data_sink_sequence_number = Signal(5)
         self.data_sink_endpoint_number = Signal(4)
@@ -105,13 +106,13 @@ class Top(Elaboratable):
 
         # IN: a 32-bit counter; OUT: words out, always accepted.
         counter = Signal(32)
-        m.d.comb += [ep_in.stream.data.eq(counter), ep_in.stream.valid.eq(0b1111)]
+        m.d.comb += [ep_in.stream.p.data.eq(counter), ep_in.stream.valid.eq(1), ep_in.stream.p.mask.eq(0b1111)]
         with m.If(ep_in.stream.ready):
             m.d.ss += counter.eq(counter + 1)
         m.d.comb += [
             ep_out.stream.ready  .eq(1),
-            self.out_valid       .eq(ep_out.stream.valid.all()),
-            self.out_word        .eq(ep_out.stream.data),
+            self.out_valid       .eq(ep_out.stream.valid & ep_out.stream.p.mask.all()),
+            self.out_word        .eq(ep_out.stream.p.data),
         ]
         return m
 
@@ -137,8 +138,8 @@ class Host:
         current = None
         async for clk_edge, rst, *values in ctx.tick("ss").sample(
                 link.header_sink.valid, link.header_sink.header.dw0, link.header_sink.header.dw1,
-                link.header_sink.header.dw2, link.data_sink.valid, link.data_sink.data,
-                link.data_sink.first, link.data_sink.last, link.data_sink_send_zlp,
+                link.header_sink.header.dw2, link.data_sink.p.mask, link.data_sink.p.data,
+                link.data_sink.p.first, link.data_sink.p.last, link.data_sink_send_zlp,
                 link.data_sink_endpoint_number, link.data_sink_sequence_number,
                 link.data_sink_length, link.data_sink_direction, link.data_sink_end_of_burst,
                 self.top.out_valid, self.top.out_word):
@@ -208,13 +209,14 @@ class Host:
             ctx.set(getattr(header, name), value)
         words = [payload[i:i + 4] for i in range(0, len(payload), 4)]
         for i, word in enumerate(words):
-            ctx.set(link.data_source.data, int.from_bytes(word.ljust(4, b"\0"), "little"))
-            ctx.set(link.data_source.valid, (1 << len(word)) - 1)
-            ctx.set(link.data_source.first, i == 0)
-            ctx.set(link.data_source.last, i == len(words) - 1)
+            ctx.set(link.data_source.p.data, int.from_bytes(word.ljust(4, b"\0"), "little"))
+            ctx.set(link.data_source.valid, 1)
+            ctx.set(link.data_source.p.mask, (1 << len(word)) - 1)
+            ctx.set(link.data_source.p.first, i == 0)
+            ctx.set(link.data_source.p.last, i == len(words) - 1)
             ctx.set(link.data_source_new_header, i == 0)
             await ctx.tick("ss")
-        ctx.set(link.data_source.valid, 0)
+        ctx.set(link.data_source.valid, 0); ctx.set(link.data_source.p.mask, 0)
         ctx.set(link.data_source_new_header, 0)
         await ctx.tick("ss")                     # (the CRC word)
         ctx.set(link.data_source_complete, 1)

@@ -76,11 +76,10 @@ class Host:
             if stalled:
                 return "STALL", None
             for _ in range(6):
-                valid = ctx.get(iface.tx.valid)
-                if valid and data is None:
+                if ctx.get(iface.tx.valid) and data is None:
                     # The transmitter takes the word (ready only once valid, as LUNA's does).
-                    word = ctx.get(iface.tx.data)
-                    count = bin(valid).count("1")
+                    word = ctx.get(iface.tx.p.data)
+                    count = bin(ctx.get(iface.tx.p.mask)).count("1")
                     data = word.to_bytes(4, "little")[:count]
                     ctx.set(iface.tx.ready, 1)
                 await self.tick()

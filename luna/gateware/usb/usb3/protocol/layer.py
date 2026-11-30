@@ -11,6 +11,7 @@ from amaranth.lib.wiring import In, Out, connect, flipped
 
 from ..link.header    import HeaderQueueArbiter, HeaderQueueDemultiplexer
 from ...stream        import USBRawSuperSpeedStream
+from ....stream       import stream_eq
 
 from .link_management import LinkManagementPacketHandler
 from .timestamp       import TimestampPacketReceiver
@@ -121,14 +122,14 @@ class USB3ProtocolLayer(wiring.Component):
         endpoint_interface = self.endpoint_interface
         m.d.comb += [
             # Rx interface.
-            endpoint_interface.rx           .tap(link.data_source),
+            *stream_eq(endpoint_interface.rx, link.data_source, ready=False),
             endpoint_interface.rx_header    .eq(link.data_header_from_host),
             endpoint_interface.rx_complete  .eq(link.data_source_complete),
             endpoint_interface.rx_invalid   .eq(link.data_source_invalid),
             endpoint_interface.rx_new_header.eq(link.data_source_new_header),
 
             # Tx interface.
-            link.data_sink                  .stream_eq(endpoint_interface.tx),
+            *stream_eq(link.data_sink, endpoint_interface.tx),
             link.data_sink_send_zlp         .eq(endpoint_interface.tx_zlp),
             link.data_sink_length           .eq(endpoint_interface.tx_length),
             link.data_sink_endpoint_number  .eq(endpoint_interface.tx_endpoint_number),

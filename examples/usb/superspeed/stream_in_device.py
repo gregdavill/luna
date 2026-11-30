@@ -96,8 +96,9 @@ class USBSuperSpeedExample(Elaboratable):
         # Always provide our counter as the input to our stream; it will be consumed
         # whenever our stream endpoint can accept it.
         m.d.comb += [
-            stream_in.data    .eq(counter),
-            stream_in.valid   .eq(0b1111)
+            stream_in.p.data  .eq(counter),
+            stream_in.p.mask  .eq(0b1111),
+            stream_in.valid   .eq(1)
         ]
 
         # Increment our counter whenever our endpoint is accepting data.

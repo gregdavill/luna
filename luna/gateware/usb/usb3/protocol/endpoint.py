@@ -9,14 +9,15 @@ import operator
 import functools
 
 from amaranth import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out, connect, flipped
 
 from .transaction import HandshakeGeneratorInterface, HandshakeReceiverInterface
 
 from ..link.data   import DataHeaderPacket
 from ....utils.bus import OneHotMultiplexer
-from ...stream     import SuperSpeedStreamInterface
+from ....stream    import stream_eq
+from ....stream.future import Packet
 from ....utils     import unflipped
 
 class SuperSpeedEndpointInterface(wiring.PureInterface):
@@ -27,8 +28,9 @@ class SuperSpeedEndpointInterface(wiring.PureInterface):
 
     Attributes
     ----------
-    rx: SuperSpeedStreamInterface(), input stream to endpoint
-        Receive interface for this endpoint. This stream's ``ready`` signal is ignored.
+    rx: amaranth.lib.stream.Interface, input stream to endpoint
+        Receive interface for this endpoint, of :class:`~luna.gateware.stream.future.Packet` payloads
+        with a 4-bit ``mask`` of the valid bytes of each word. This stream's ``ready`` signal is ignored.
     rx_header: DataHeaderPacket(), input to endpoint
         The header associated with the packet currently being received.
     rx_complete: Signal(), input to endpoint
@@ -38,8 +40,9 @@ class SuperSpeedEndpointInterface(wiring.PureInterface):
     rx_new_header: Signal(), input to endpoint
         Strobe; indicates that a new header is available on rx_header.
 
-    tx: SuperSpeedStreamInterface(), output stream from endpoint
-        Transmit interface for this endpoint. This stream's ``valid`` must remain high for
+    tx: amaranth.lib.stream.Interface, output stream from endpoint
+        Transmit interface for this endpoint, of Packet payloads with a 4-bit ``mask`` of the valid
+        bytes of each word. This stream's ``valid`` must remain high for
         an entire packet; and it must respect the transmitter's ``ready`` signal.
     tx_zlp: Signal(), output from endpoint
         Strobe; when pulsed, triggers sending of a zero-length packet.
@@ -75,14 +78,14 @@ class SuperSpeedEndpointInterface(wiring.PureInterface):
         def __init__(self):
             super().__init__({
                 # Data packet reception.
-                "rx":                        Out(SuperSpeedStreamInterface.Signature()),
+                "rx":                        Out(stream.Signature(Packet(unsigned(32), mask=4))),
                 "rx_header":                 Out(DataHeaderPacket.get_layout()),
                 "rx_complete":               Out(1),
                 "rx_invalid":                Out(1),
                 "rx_new_header":             Out(1),
 
                 # Data packet transmission.
-                "tx":                        In(SuperSpeedStreamInterface.Signature()),
+                "tx":                        In(stream.Signature(Packet(unsigned(32), mask=4))),
                 "tx_zlp":                    In(1),
                 "tx_length":                 In(range(1024 + 1)),
                 "tx_endpoint_number":        In(4),
@@ -228,7 +231,7 @@ class SuperSpeedEndpointMultiplexer(wiring.Component):
             m.d.comb += [
 
                 # Rx interface.
-                interface.rx                     .tap(shared.rx),
+                *stream_eq(interface.rx, shared.rx, ready=False),
                 interface.rx_header              .eq(shared.rx_header),
                 interface.rx_complete            .eq(shared.rx_complete),
                 interface.rx_invalid             .eq(shared.rx_invalid),
@@ -260,7 +263,7 @@ class SuperSpeedEndpointMultiplexer(wiring.Component):
 
         tx_released = tx_busy & tx_left & shared.tx_idle
         tx_free     = shared.tx_idle & (~tx_busy | tx_released) & ~tx_started.any() & \
-            ~Cat(interface.tx.valid.any() for interface in self._interfaces).any()
+            ~Cat(interface.tx.valid for interface in self._interfaces).any()
         for index, interface in enumerate(self._interfaces):
             m.d.comb += interface.tx_idle.eq(tx_free & tx_requests[index] & ~tx_requests[index + 1:].any())
             m.d.ss   += tx_started[index].eq(interface.tx_idle & interface.tx_request)
@@ -273,7 +276,7 @@ class SuperSpeedEndpointMultiplexer(wiring.Component):
 
         def connect_tx(interface):
             m.d.comb += [
-                shared.tx                  .stream_eq(interface.tx),
+                *stream_eq(shared.tx, interface.tx),
                 shared.tx_zlp              .eq(interface.tx_zlp),
                 shared.tx_direction        .eq(interface.tx_direction),
                 shared.tx_endpoint_number  .eq(interface.tx_endpoint_number),
@@ -291,7 +294,7 @@ class SuperSpeedEndpointMultiplexer(wiring.Component):
         with m.Else():
             conditional = m.If
             for interface in reversed(self._interfaces):
-                with conditional(interface.tx.valid.any() | interface.tx_zlp):
+                with conditional(interface.tx.valid | interface.tx_zlp):
                     connect_tx(interface)
                 conditional = m.Elif
 

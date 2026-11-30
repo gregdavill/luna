@@ -6,12 +6,11 @@
 
 from amaranth import *
 from amaranth.lib.fifo import SyncFIFOBuffered
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 from usb_protocol.types import USBDirection
 
-from ...stream           import SuperSpeedStreamInterface
-from ....stream.future   import stream_port, luna_stream
+from ....stream.future   import Packet
 from ..protocol.endpoint import SuperSpeedEndpointInterface
 from ....memory          import TransactionalizedFIFO
 from ....utils           import unflipped
@@ -27,8 +26,9 @@ class SuperSpeedIsochronousStreamInEndpoint(wiring.Component):
 
     Attributes
     ----------
-    stream: SuperSpeedStreamInterface(), input stream
-        The data to send, a word (``valid`` 0b1111) at a time; ``first`` / ``last`` are ignored.
+    stream: amaranth.lib.stream.Interface, input stream
+        The data to send, as :class:`~luna.gateware.stream.future.Packet` payloads: a word (``mask``
+        0b1111) at a time; ``first`` / ``last`` are ignored.
     interface: SuperSpeedEndpointInterface
         To the device's endpoint multiplexer.
 
@@ -42,15 +42,9 @@ class SuperSpeedIsochronousStreamInEndpoint(wiring.Component):
         descriptor; at most 32, as LPF is found by sequence number.
     buffer_packets: int
         Packets buffered (at least 1).
-    stream_api: "luna" or "amaranth"
-        Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
-        :class:`~luna.gateware.stream.future.Packet` payloads, with a 4-bit ``mask`` of the valid bytes
-        in place of the LUNA stream's 4-bit ``valid``.
     """
 
-    def __init__(self, *, endpoint_number, max_packet_size=1024, packets_per_interval=1, buffer_packets=2,
-                 stream_api="luna"):
-        self._stream_api           = stream_api
+    def __init__(self, *, endpoint_number, max_packet_size=1024, packets_per_interval=1, buffer_packets=2):
         assert max_packet_size % 4 == 0 and 0 < max_packet_size <= 1024
         if not 1 <= packets_per_interval <= 32:
             raise ValueError(f"packets_per_interval must be 1 to 32, not {packets_per_interval}")
@@ -60,8 +54,7 @@ class SuperSpeedIsochronousStreamInEndpoint(wiring.Component):
         self._buffer_packets       = buffer_packets
 
         super().__init__({
-            "stream":                stream_port(In, stream_api=stream_api, luna_signature=SuperSpeedStreamInterface.Signature(),
-                                                 payload_width=32, valid_width=4),
+            "stream":                In(stream.Signature(Packet(unsigned(32), mask=4))),
             "interface":             In(SuperSpeedEndpointInterface.Signature()),
             "packets_sent":          Out(32),
             "zlps_sent":             Out(32),
@@ -74,16 +67,19 @@ class SuperSpeedIsochronousStreamInEndpoint(wiring.Component):
         interface    = unflipped(self.interface)  # (From the protocol layer's point of view.)
         handshakes   = interface.handshakes_in
         out_stream   = interface.tx
-        stream       = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=32, valid_width=4)
+        in_stream    = self.stream
         WORDS        = self._max_packet_size // 4
+
+        # (Our transmit stream's `valid` follows its byte mask.)
+        m.d.comb += out_stream.valid.eq(out_stream.p.mask.any())
 
         # The packet buffer: words, read out a packet at a time.
         fifo = SyncFIFOBuffered(width=32, depth=WORDS * self._buffer_packets)
         m.submodules.fifo = DomainRenamer("ss")(fifo)
         m.d.comb += [
-            fifo.w_data      .eq(stream.data),
-            fifo.w_en        .eq(stream.valid.all()),
-            stream.ready     .eq(fifo.w_rdy),
+            fifo.w_data      .eq(in_stream.p.data),
+            fifo.w_en        .eq(in_stream.valid & in_stream.p.mask.all()),
+            in_stream.ready  .eq(fifo.w_rdy),
         ]
         packet_ready = fifo.r_level >= WORDS
 
@@ -136,21 +132,21 @@ class SuperSpeedIsochronousStreamInEndpoint(wiring.Component):
             # SEND_PACKET -- a full packet, straight from the buffer (all of it is there).
             with m.State("SEND_PACKET"):
                 m.d.comb += interface.tx_end_of_burst.eq(last_of_interval)
-                advance = ~out_stream.valid.any() | out_stream.ready
+                advance = ~out_stream.valid | out_stream.ready
                 with m.If(advance):
                     with m.If(word != WORDS):
                         m.d.comb += fifo.r_en.eq(1)
                         m.d.ss += [
                             word                .eq(word + 1),
-                            out_stream.payload  .eq(fifo.r_data),
-                            out_stream.first    .eq(word == 0),
-                            out_stream.last     .eq(word == WORDS - 1),
-                            out_stream.valid    .eq(0b1111),
+                            out_stream.p.data   .eq(fifo.r_data),
+                            out_stream.p.first  .eq(word == 0),
+                            out_stream.p.last   .eq(word == WORDS - 1),
+                            out_stream.p.mask   .eq(0b1111),
                         ]
                     with m.Else():
                         # (`pending` is 0 if an endpoint reset came during the packet.)
                         m.d.ss += [
-                            out_stream.valid   .eq(0),
+                            out_stream.p.mask  .eq(0),
                             pending            .eq(Mux(last_of_interval | (pending == 0), 0, pending - 1)),
                             sequence           .eq(sequence + 1),
                             self.packets_sent  .eq(self.packets_sent + 1),
@@ -176,31 +172,23 @@ class SuperSpeedIsochronousStreamOutEndpoint(wiring.Component):
 
     Attributes
     ----------
-    stream: SuperSpeedStreamInterface(), output stream
-        The received data: words, ``valid`` the bytes in each; ``first`` / ``last`` mark packets.
+    stream: amaranth.lib.stream.Interface, output stream
+        The received data, as :class:`~luna.gateware.stream.future.Packet` payloads: words, ``mask``
+        the bytes in each; ``first`` / ``last`` mark packets.
     interface: SuperSpeedEndpointInterface
     packets: Signal(32), output
         Packets delivered.
     dropped: Signal(32), output
         Packets dropped (corrupted, or no room).
-
-    Parameters
-    ----------
-    stream_api: "luna" or "amaranth"
-        Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
-        :class:`~luna.gateware.stream.future.Packet` payloads, with a 4-bit ``mask`` of the valid bytes
-        in place of the LUNA stream's 4-bit ``valid``.
     """
 
-    def __init__(self, *, endpoint_number, max_packet_size=1024, buffer_packets=2, stream_api="luna"):
-        self._stream_api      = stream_api
+    def __init__(self, *, endpoint_number, max_packet_size=1024, buffer_packets=2):
         self._endpoint_number = endpoint_number
         self._max_packet_size = max_packet_size
         self._buffer_packets  = buffer_packets
 
         super().__init__({
-            "stream":                stream_port(Out, stream_api=stream_api, luna_signature=SuperSpeedStreamInterface.Signature(),
-                                                 payload_width=32, valid_width=4),
+            "stream":                Out(stream.Signature(Packet(unsigned(32), mask=4))),
             "interface":             In(SuperSpeedEndpointInterface.Signature()),
             "packets":               Out(32),
             "dropped":               Out(32),
@@ -211,7 +199,7 @@ class SuperSpeedIsochronousStreamOutEndpoint(wiring.Component):
         interface = unflipped(self.interface)  # (From the protocol layer's point of view.)
         header    = interface.rx_header
         rx        = interface.rx
-        stream    = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=32, valid_width=4)
+        out       = self.stream
         WORDS     = self._max_packet_size // 4
 
         # Words, with their valid bytes and packet boundaries: data(32) valid(4) first last.
@@ -229,8 +217,8 @@ class SuperSpeedIsochronousStreamOutEndpoint(wiring.Component):
         accepting = Mux(interface.rx_new_header, fifo.space_available >= WORDS, room)
 
         m.d.comb += [
-            fifo.write_data  .eq(Cat(rx.data, rx.valid, rx.first, rx.last)),
-            fifo.write_en    .eq(receiving & accepting & rx.valid.any() & ~fifo.full),
+            fifo.write_data  .eq(Cat(rx.p.data, rx.p.mask, rx.p.first, rx.p.last)),
+            fifo.write_en    .eq(receiving & accepting & rx.valid & ~fifo.full),
             fifo.write_commit.eq(for_us & room & interface.rx_complete),
             fifo.write_discard.eq(for_us & room & interface.rx_invalid),
         ]
@@ -243,11 +231,12 @@ class SuperSpeedIsochronousStreamOutEndpoint(wiring.Component):
 
         # Out to the stream.
         m.d.comb += [
-            stream.data        .eq(fifo.read_data[0:32]),
-            stream.valid       .eq(Mux(fifo.empty, 0, fifo.read_data[32:36])),
-            stream.first       .eq(fifo.read_data[36]),
-            stream.last        .eq(fifo.read_data[37]),
-            fifo.read_en       .eq(stream.ready & ~fifo.empty),
+            out.p.data         .eq(fifo.read_data[0:32]),
+            out.p.mask         .eq(Mux(fifo.empty, 0, fifo.read_data[32:36])),
+            out.valid          .eq(out.p.mask.any()),
+            out.p.first        .eq(fifo.read_data[36]),
+            out.p.last         .eq(fifo.read_data[37]),
+            fifo.read_en       .eq(out.ready & ~fifo.empty),
             fifo.read_commit   .eq(1),
         ]
         return m

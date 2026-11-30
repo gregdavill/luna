@@ -17,7 +17,6 @@ from usb_protocol.types.superspeed import HeaderPacketType
 
 from ..link.header import HeaderQueue
 from ..link.data   import DataHeaderPacket
-from ...stream     import SuperSpeedStreamInterface
 from ...request    import SetupPacket
 
 

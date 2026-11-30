@@ -81,17 +81,19 @@ class Top(Elaboratable):
         m.submodules.usb = DomainRenamer({"sync": "ss"})(dev)
 
         counter = Signal(32)
-        m.d.comb += [self.iso_in.stream.data.eq(counter), self.iso_in.stream.valid.eq(Mux(self.iso_source, 0b1111, 0))]
+        m.d.comb += [self.iso_in.stream.p.data.eq(counter), self.iso_in.stream.valid.eq(self.iso_source),
+                     self.iso_in.stream.p.mask.eq(Mux(self.iso_source, 0b1111, 0))]
         with m.If(self.iso_in.stream.ready & self.iso_source):
             m.d.ss += counter.eq(counter + 1)
         int_counter = Signal(32, init=0x10000)
-        m.d.comb += [self.int_in.stream.data.eq(int_counter), self.int_in.stream.valid.eq(0b1111)]
+        m.d.comb += [self.int_in.stream.p.data.eq(int_counter), self.int_in.stream.valid.eq(1),
+                     self.int_in.stream.p.mask.eq(0b1111)]
         with m.If(self.int_in.stream.ready):
             m.d.ss += int_counter.eq(int_counter + 1)
         m.d.comb += [
             self.iso_out.stream.ready.eq(1),
-            self.out_valid.eq(self.iso_out.stream.valid),
-            self.out_word.eq(self.iso_out.stream.data),
+            self.out_valid.eq(self.iso_out.stream.p.mask),
+            self.out_word.eq(self.iso_out.stream.p.data),
         ]
         return m
 
@@ -131,18 +133,18 @@ def run_iso_in(dut, action, cycles):
         word = 0
         ctx.set(interface.tx.ready, 1)
         ctx.set(interface.tx_idle, 1)
-        ctx.set(dut.stream.valid, 0b1111)
+        ctx.set(dut.stream.valid, 1); ctx.set(dut.stream.p.mask, 0b1111)
         for cycle in range(cycles):
-            ctx.set(dut.stream.data, word)
+            ctx.set(dut.stream.p.data, word)
             action(ctx, cycle)
             word += ctx.get(dut.stream.ready)
             header = (ctx.get(interface.tx_sequence_number), ctx.get(interface.tx_end_of_burst), [])
             if ctx.get(interface.tx_zlp):
                 packets.append(header)
             if ctx.get(interface.tx.valid):
-                if ctx.get(interface.tx.first):
+                if ctx.get(interface.tx.p.first):
                     packets.append(header)
-                packets[-1][2].append(ctx.get(interface.tx.data))
+                packets[-1][2].append(ctx.get(interface.tx.p.data))
             await ctx.tick("ss")
 
     sim = Simulator(dut)
@@ -230,13 +232,13 @@ class IsochronousCosimTest(unittest.TestCase):
             # (send_dp signalled a good CRC; corrupt the next one instead.)
             ctx.set(link.data_header_from_host.endpoint_number, ISO_OUT)
             ctx.set(link.data_header_from_host.data_length, 8)
-            ctx.set(link.data_source.data, 0xDEADBEEF)
-            ctx.set(link.data_source.valid, 0b1111)
-            ctx.set(link.data_source.first, 1)
-            ctx.set(link.data_source.last, 1)
+            ctx.set(link.data_source.p.data, 0xDEADBEEF)
+            ctx.set(link.data_source.valid, 1); ctx.set(link.data_source.p.mask, 0b1111)
+            ctx.set(link.data_source.p.first, 1)
+            ctx.set(link.data_source.p.last, 1)
             ctx.set(link.data_source_new_header, 1)
             await ctx.tick("ss")
-            ctx.set(link.data_source.valid, 0)
+            ctx.set(link.data_source.valid, 0); ctx.set(link.data_source.p.mask, 0)
             ctx.set(link.data_source_new_header, 0)
             await ctx.tick("ss")
             ctx.set(link.data_source_invalid, 1)

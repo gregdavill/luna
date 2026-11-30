@@ -18,6 +18,7 @@ from amaranth.sim import Simulator
 from usb_protocol.types import USBDirection
 
 from luna.gateware.usb.usb3.link.data        import DataPacketTransmitter, DataPacketReceiver
+from luna.gateware.stream                     import stream_eq
 from luna.gateware.usb.usb3.link.transmitter import RawPacketTransmitter
 
 
@@ -40,7 +41,7 @@ class _Bench(Elaboratable):
             dtx.header_source.ready  .eq(~pending),
             ptx.header               .eq(header),
             ptx.generate             .eq(pending),
-            ptx.data_sink            .stream_eq(dtx.data_source),
+            *stream_eq(ptx.data_sink, dtx.data_source),
             rx.sink                  .stream_eq(ptx.source, omit={'ready'}),
             ptx.source.ready         .eq(1),           # (the physical layer always takes words)
         ]
@@ -71,20 +72,21 @@ def run(lengths, *, stall=0.0, seed=1, cycles=30000):
             sending = current is not None and word < words
             zlp = current == 0
             ctx.set(dtx.send_zlp, int(zlp))
-            ctx.set(dtx.data_sink.valid, 0)
+            ctx.set(dtx.data_sink.valid, 0); ctx.set(dtx.data_sink.p.mask, 0)
             if sending:
                 remaining = current - 4 * word
-                ctx.set(dtx.data_sink.valid, 0b1111 if remaining >= 4 else (1 << remaining) - 1)
-                ctx.set(dtx.data_sink.data, (packet << 16) | word)
-                ctx.set(dtx.data_sink.first, word == 0)
-                ctx.set(dtx.data_sink.last, word == words - 1)
+                ctx.set(dtx.data_sink.valid, 1)
+                ctx.set(dtx.data_sink.p.mask, 0b1111 if remaining >= 4 else (1 << remaining) - 1)
+                ctx.set(dtx.data_sink.p.data, (packet << 16) | word)
+                ctx.set(dtx.data_sink.p.first, word == 0)
+                ctx.set(dtx.data_sink.p.last, word == words - 1)
             accepted = sending and ctx.get(dtx.data_sink.ready)
             zlp_taken = zlp and ctx.get(dtx.idle) == 0
 
             # Receiver.
-            valid = ctx.get(rx.source.valid)
+            valid = ctx.get(rx.source.p.mask)
             if valid:
-                rx_words.append((ctx.get(rx.source.data), valid))
+                rx_words.append((ctx.get(rx.source.p.data), valid))
             if ctx.get(rx.packet_good) or ctx.get(rx.packet_bad):
                 received.append((ctx.get(rx.packet_good), ctx.get(rx.header.data_sequence),
                                  ctx.get(rx.header.data_length), rx_words))

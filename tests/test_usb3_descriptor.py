@@ -42,12 +42,11 @@ class GetDescriptorHandlerTest(unittest.TestCase):
                 for _ in range(1000):
                     ready = rng.random() < ready_rate
                     ctx.set(dut.tx.ready, ready)
-                    valid = ctx.get(dut.tx.valid)
-                    taken = ready and valid
+                    taken = ready and ctx.get(dut.tx.valid)
                     if taken:
-                        word = ctx.get(dut.tx.data)
-                        data.extend((word >> (8 * i)) & 0xff for i in range(4) if (valid >> i) & 1)
-                        last = ctx.get(dut.tx.last)
+                        word, mask = ctx.get(dut.tx.p.data), ctx.get(dut.tx.p.mask)
+                        data.extend((word >> (8 * i)) & 0xff for i in range(4) if (mask >> i) & 1)
+                        last = ctx.get(dut.tx.p.last)
                         tx_length = ctx.get(dut.tx_length)
                     await ctx.tick("ss")
                     if taken and last:

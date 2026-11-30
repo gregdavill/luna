@@ -8,11 +8,13 @@
 import math
 
 from amaranth import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 
 from ....interface.pipe import TXDeemphMode
-from ...stream          import USBRawSuperSpeedStream, SuperSpeedStreamArbiter, SuperSpeedStreamInterface
+from ...stream          import USBRawSuperSpeedStream, SuperSpeedStreamArbiter
+from ....stream         import stream_eq
+from ....stream.future  import Packet
 from ..physical.coding  import IDL
 
 from .idle         import IdleHandshakeHandler
@@ -64,13 +66,13 @@ class USB3LinkLayer(wiring.Component):
             "header_source":              Out(HeaderQueue.Signature()),
 
             # Data packet exchange interface.
-            "data_source":                Out(SuperSpeedStreamInterface.Signature()),
+            "data_source":                Out(stream.Signature(Packet(unsigned(32), mask=4))),
             "data_header_from_host":      Out(DataHeaderPacket.get_layout()),
             "data_source_complete":       Out(1),
             "data_source_invalid":        Out(1),
             "data_source_new_header":     Out(1),                 # Strobe: data_header_from_host updated.
 
-            "data_sink":                  In(SuperSpeedStreamInterface.Signature()),
+            "data_sink":                  In(stream.Signature(Packet(unsigned(32), mask=4))),
             "data_sink_send_zlp":         In(1),
             "data_sink_sequence_number":  In(5),
             "data_sink_endpoint_number":  In(4),
@@ -329,7 +331,7 @@ class USB3LinkLayer(wiring.Component):
             data_rx.sink                .tap(physical_layer.source),
 
             # Data interface to Protocol layer.
-            self.data_source            .stream_eq(data_rx.source),
+            *stream_eq(self.data_source, data_rx.source),
             self.data_header_from_host  .eq(data_rx.header),
             self.data_source_new_header .eq(data_rx.new_header),
         ]
@@ -344,13 +346,13 @@ class USB3LinkLayer(wiring.Component):
         hp_mux.add_producer(data_tx.header_source)
 
         m.d.comb += [
-            transmitter.data_sink    .stream_eq(data_tx.data_source),
+            *stream_eq(transmitter.data_sink, data_tx.data_source),
 
             # Device state information.
             data_tx.address          .eq(self.current_address),
 
             # Data interface from Protocol layer.
-            data_tx.data_sink        .stream_eq(self.data_sink),
+            *stream_eq(data_tx.data_sink, self.data_sink),
             data_tx.send_zlp         .eq(self.data_sink_send_zlp),
             data_tx.sequence_number  .eq(self.data_sink_sequence_number),
             data_tx.endpoint_number  .eq(self.data_sink_endpoint_number),

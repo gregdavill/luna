@@ -6,11 +6,12 @@
 """ Utilities for building USB3 descriptors into gateware. """
 
 from amaranth                          import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 from usb_protocol.emitters.descriptors import DeviceDescriptorCollection
 
-from ...stream                         import SuperSpeedStreamInterface
+from ....stream                        import stream_eq
+from ....stream.future                 import Packet
 from ....stream.generator              import ConstantStreamGenerator
 
 
@@ -32,8 +33,9 @@ class GetDescriptorHandler(wiring.Component):
     start: Signal(), input
         Strobe that indicates when a descriptor should be transmitted.
 
-    tx: stream_type(), output stream
-        Stream that carries our output descriptor data.
+    tx: amaranth.lib.stream.Interface, output stream
+        Stream that carries our output descriptor data, as :class:`~luna.gateware.stream.future.Packet`
+        payloads with a 4-bit ``mask`` of the valid bytes of each word.
     tx_length: Signal(16), output
         The actual length of the descriptor to be sent. At SuperSpeed, used for header generation.
 
@@ -44,12 +46,9 @@ class GetDescriptorHandler(wiring.Component):
     ----------
     domain: string
         The clock domain this generator should belong to. Defaults to ''.
-    stream_type: StreamInterface, or subclass
-        The type of stream we'll be multiplexing.
     """
 
-    def __init__(self, descriptor_collection: DeviceDescriptorCollection, *,
-        usb_domain="ss", stream_type=SuperSpeedStreamInterface):
+    def __init__(self, descriptor_collection: DeviceDescriptorCollection, *, usb_domain="ss"):
         """
         Parameters
         ----------
@@ -57,12 +56,9 @@ class GetDescriptorHandler(wiring.Component):
             The DeviceDescriptorCollection containing the descriptors to use for this device.
         usb_domain: string
             The name of the domain to use for USB data exchange.
-        stream_type: StreamInterface subclass
-            The type of the stream to be used to carry descriptor data.
         """
         self._domain      = usb_domain
         self._descriptors = descriptor_collection
-        self._stream_type = stream_type
 
         super().__init__({
             "value":      In(16),
@@ -70,7 +66,7 @@ class GetDescriptorHandler(wiring.Component):
 
             "start":      In(1),
 
-            "tx":         Out((stream_type()).signature),
+            "tx":         Out(stream.Signature(Packet(unsigned(32), mask=4))),
             "tx_length":  Out(16),
             "stall":      Out(1),
         })
@@ -85,13 +81,11 @@ class GetDescriptorHandler(wiring.Component):
         #
         # Create our constant-stream generators for each of our descriptors.
         #
-        probe = self._stream_type()
-        lanes = len(probe.valid)
         for type_number, index, raw_descriptor in self._descriptors:
 
             # Create the generator...
             generator = ConstantStreamGenerator(raw_descriptor, domain=self._domain,
-                data_width=len(probe.payload), mask=lanes if lanes > 1 else None, max_length_width=16)
+                data_width=32, mask=4, max_length_width=16)
             descriptor_generators[(type_number, index)] = generator
 
             # ... and attach it to this module.
@@ -111,7 +105,7 @@ class GetDescriptorHandler(wiring.Component):
         m.d.sync  += select.eq(Cat(self.value == (type_number << 8 | index)
             for type_number, index in descriptor_generators))
 
-        selected        = self._stream_type()
+        selected        = stream.Signature(Packet(unsigned(32), mask=4)).create()
         selected_length = Signal(16)
 
         def pick(values):
@@ -127,13 +121,10 @@ class GetDescriptorHandler(wiring.Component):
                 generator.max_length   .eq(self.length),
                 generator.stream.ready .eq(selected.ready & bit),
             ]
-        # (Our generators' streams have a valid byte `mask` where our stream has lanes of `valid`.)
-        def fields(stream):
-            return {"valid": stream.p.mask if lanes > 1 else stream.valid,
-                    "first": stream.p.first, "last": stream.p.last, "payload": stream.p.data}
-        for field in ('valid', 'first', 'last', 'payload'):
-            m.d.comb += getattr(selected, field).eq(pick(fields(generator.stream)[field]
-                for generator in generators))
+        m.d.comb += [
+            selected.valid    .eq(pick(generator.stream.valid for generator in generators)),
+            selected.payload  .eq(pick(generator.stream.payload.as_value() for generator in generators)),
+        ]
         m.d.comb += selected_length.eq(pick(generator.output_length for generator in generators))
 
         # If none of our descriptors match, stall any request that comes in.
@@ -143,26 +134,26 @@ class GetDescriptorHandler(wiring.Component):
         # Buffer the output stream (two entries, skid style) to improve timings: the generators'
         # ready is then a register, so the endpoint's ready doesn't reach their ROM addressing.
         #
-        skid        = self._stream_type()
+        skid        = stream.Signature(Packet(unsigned(32), mask=4)).create()
         skid_length = Signal(16)
         skid_full   = Signal()
         m.d.comb += selected.ready.eq(~skid_full)
 
-        with m.If(~self.tx.valid.any() | self.tx.ready):
+        with m.If(~self.tx.valid | self.tx.ready):
             with m.If(skid_full):
                 m.d.sync += [
-                    self.tx               .stream_eq(skid, omit={'ready'}),
+                    *stream_eq(self.tx, skid, ready=False),
                     self.tx_length        .eq(skid_length),
                     skid_full             .eq(0),
                 ]
             with m.Else():
                 m.d.sync += [
-                    self.tx               .stream_eq(selected, omit={'ready'}),
+                    *stream_eq(self.tx, selected, ready=False),
                     self.tx_length        .eq(selected_length),
                 ]
-        with m.Elif(selected.valid.any() & ~skid_full):
+        with m.Elif(selected.valid & ~skid_full):
             m.d.sync += [
-                skid                      .stream_eq(selected, omit={'ready'}),
+                *stream_eq(skid, selected, ready=False),
                 skid_length               .eq(selected_length),
                 skid_full                 .eq(1),
             ]

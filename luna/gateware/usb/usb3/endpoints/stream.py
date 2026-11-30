@@ -12,12 +12,11 @@ connecting streams to USB endpoints.
 
 from amaranth import *
 from amaranth.lib.memory import Memory
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out
 from usb_protocol.types import USBDirection
 
-from ...stream                import SuperSpeedStreamInterface
-from ....stream.future        import stream_port, luna_stream
+from ....stream.future        import Packet
 from ..protocol.endpoint      import SuperSpeedEndpointInterface
 from ....utils                import unflipped
 
@@ -45,8 +44,9 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
 
     Attributes
     ----------
-    stream: SuperSpeedStreamInterface, input stream
-        Full-featured stream interface that carries the data we'll transmit to the host.
+    stream: amaranth.lib.stream.Interface, input stream
+        The data we'll transmit to the host, as :class:`~luna.gateware.stream.future.Packet` payloads
+        with a 4-bit ``mask`` of the valid bytes of each word.
     interface: SuperSpeedEndpointInterface
         Communications link to our USB device.
 
@@ -61,13 +61,8 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
     max_burst: int
         Maximum burst size (packets: 1, 2, 4, 8 or 16). Should match bMaxBurst + 1 of the endpoint's
         SuperSpeed companion descriptor.
-    stream_api: "luna" or "amaranth"
-        Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
-        :class:`~luna.gateware.stream.future.Packet` payloads, with a 4-bit ``mask`` of the valid bytes
-        in place of the LUNA stream's 4-bit ``valid``.
     end: bool
-        With ``stream_api="amaranth"``: whether the payload has an ``end`` flag, for ``end`` beats
-        (``mask`` clear).
+        Whether the payload has an ``end`` flag, for ``end`` beats (``mask`` clear).
     """
 
     SEQUENCE_NUMBER_BITS = 5
@@ -91,8 +86,7 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
         ("halted", 1),
     ]
 
-    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1, stream_api="luna", end=False):
-        self._stream_api      = stream_api
+    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1, end=False):
         self._end             = end
         if max_burst not in (1, 2, 4, 8, 16):
             raise ValueError(f"max_burst must be 1, 2, 4, 8 or 16, not {max_burst}")
@@ -104,8 +98,7 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
         self._slots           = min(16, max(2, 2 * max_burst))
 
         super().__init__({
-            "stream":                stream_port(In, stream_api=stream_api, luna_signature=SuperSpeedStreamInterface.Signature(),
-                                                 payload_width=32, valid_width=4, end=end),
+            "stream":                In(stream.Signature(Packet(unsigned(32), mask=4, end=end))),
             "interface":             In(SuperSpeedEndpointInterface.Signature()),
 
             "debug_events":          Out(len(self.DEBUG_EVENTS)),
@@ -121,9 +114,11 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
         interface      = unflipped(self.interface)  # (From the protocol layer's point of view.)
         handshakes_in  = interface.handshakes_in
         handshakes_out = interface.handshakes_out
-        in_stream      = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=32, valid_width=4,
-                                     end=self._end)
+        in_stream      = self.stream
         out_stream     = interface.tx
+
+        # (Our transmit stream's `valid` follows its byte mask.)
+        m.d.comb += out_stream.valid.eq(out_stream.p.mask.any())
 
         # Our halt and sequence reset state [USB3.2r1: 9.4.5]. A sequence reset restarts at zero, as
         # a configuration change does, and drops unacknowledged packets.
@@ -176,7 +171,7 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
         # Fill path.
         #
         in_bytes = Signal(3)
-        with m.Switch(in_stream.valid):
+        with m.Switch(in_stream.p.mask):
             for pattern, count in ((0b0001, 1), (0b0011, 2), (0b0111, 3), (0b1111, 4)):
                 with m.Case(pattern):
                     m.d.comb += in_bytes.eq(count)
@@ -184,22 +179,24 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
 
         # A word we take is written to the packet being filled; the packet completes when it's
         # full, or the transfer ends: with `last`, or, with `end`, an `end` beat, which carries no
-        # data (and completes the packet as it is: a ZLP if it's empty).
-        write_en  = in_stream.valid.any() & in_stream.ready
+        # data (and completes the packet as it is: a ZLP if it's empty). (A transfer with neither
+        # bytes nor `end` is taken, and ignored.)
+        write_en  = in_stream.valid & in_stream.p.mask.any() & in_stream.ready
         taken     = write_port.en
-        completes = in_stream.last | (new_bytes == MPS)
+        completes = in_stream.p.last | (new_bytes == MPS)
         length    = new_bytes
         if self._end:
-            write_en  = write_en & ~in_stream.end
-            taken     = taken | (in_stream.end & in_stream.ready)
-            completes = completes | in_stream.end
-            length    = Mux(in_stream.end, fill_bytes, new_bytes)
+            end_beat  = in_stream.valid & in_stream.p.end
+            write_en  = write_en & ~end_beat
+            taken     = taken | (end_beat & in_stream.ready)
+            completes = completes | end_beat
+            length    = Mux(end_beat, fill_bytes, new_bytes)
 
         m.d.comb += [
             in_stream.ready     .eq(can_fill & (fill_bytes + 4 <= MPS)),
             write_port.en       .eq(write_en),
             write_port.addr     .eq(Cat(fill_bytes[2:2 + WORD_BITS], slot(fill_seq))),
-            write_port.data     .eq(in_stream.payload),
+            write_port.data     .eq(in_stream.p.data),
             new_bytes           .eq(fill_bytes + in_bytes),
         ]
 
@@ -212,7 +209,7 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
                     lengths[slot(fill_seq)]  .eq(length),
                     fill_seq                 .eq(fill_seq + 1),
                     fill_bytes               .eq(0),
-                    zlp_pending              .eq(in_stream.last & (new_bytes == MPS)),
+                    zlp_pending              .eq(in_stream.p.last & (new_bytes == MPS)),
                 ]
             with m.Else():
                 m.d.ss += fill_bytes.eq(new_bytes)
@@ -399,7 +396,7 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
             # SEND_PACKET -- stream the packet's words; the memory read data is one cycle behind
             # its address.
             with m.State("SEND_PACKET"):
-                advance = ~out_stream.valid.any() | out_stream.ready
+                advance = ~out_stream.valid | out_stream.ready
                 m.d.comb += read_port.addr.eq(Cat(word_idx[:WORD_BITS], slot(cur_seq)))
                 with m.If(advance):
                     with m.If(~no_words):
@@ -410,22 +407,22 @@ class SuperSpeedStreamInEndpoint(wiring.Component):
                             words_left          .eq(words_left - 1),
                             no_words            .eq(one_word),
                             one_word            .eq(words_left == 2),
-                            out_stream.payload  .eq(read_port.data),
-                            out_stream.first    .eq(word_idx == 0),
-                            out_stream.last     .eq(last_word),
-                            out_stream.valid    .eq(0b1111),
+                            out_stream.p.data  .eq(read_port.data),
+                            out_stream.p.first    .eq(word_idx == 0),
+                            out_stream.p.last     .eq(last_word),
+                            out_stream.p.mask    .eq(0b1111),
                         ]
                         with m.If(last_word):
                             with m.Switch(cur_len[0:2]):
                                 with m.Case(1):
-                                    m.d.ss += out_stream.valid.eq(0b0001)
+                                    m.d.ss += out_stream.p.mask.eq(0b0001)
                                 with m.Case(2):
-                                    m.d.ss += out_stream.valid.eq(0b0011)
+                                    m.d.ss += out_stream.p.mask.eq(0b0011)
                                 with m.Case(3):
-                                    m.d.ss += out_stream.valid.eq(0b0111)
+                                    m.d.ss += out_stream.p.mask.eq(0b0111)
                     with m.Else():
                         # The last word was taken: end the packet (valid low at least one cycle).
-                        m.d.ss += out_stream.valid.eq(0)
+                        m.d.ss += out_stream.p.mask.eq(0)
                         m.next = "IDLE"
 
         return m
@@ -456,8 +453,9 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
 
     Attributes
     ----------
-    stream: SuperSpeedStreamInterface, output stream
-        The data received from the host. ``first`` is asserted with the first word of each packet,
+    stream: amaranth.lib.stream.Interface, output stream
+        The data received from the host, as :class:`~luna.gateware.stream.future.Packet` payloads
+        with a 4-bit ``mask`` of the valid bytes of each word. ``first`` is asserted with the first word of each packet,
         and ``last`` with the last word of a short packet, which ends a transfer. With ``end``, a
         zero-length packet (which ends a transfer that ends on a packet boundary, or is a transfer
         with no data) is also delivered on the stream, in order, as an ``end`` beat.
@@ -474,20 +472,15 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
         The maximum packet size for this endpoint (wMaxPacketSize).
     max_burst: int
         Maximum burst size (packets: 1, 2, 4, 8 or 16): bMaxBurst + 1.
-    stream_api: "luna" or "amaranth"
-        Whether :attr:``stream`` is a LUNA stream (the default) or an ``amaranth.lib.stream`` stream of
-        :class:`~luna.gateware.stream.future.Packet` payloads, with a 4-bit ``mask`` of the valid bytes
-        in place of the LUNA stream's 4-bit ``valid``.
     end: bool
-        With ``stream_api="amaranth"``: whether the payload has an ``end`` flag. Each zero-length
+        Whether the payload has an ``end`` flag. Each zero-length
         packet is then delivered as a transfer with ``end`` set and no data (``mask``, ``first``
         and ``last`` are clear), as well as pulsing :attr:`zlp_received`.
     """
 
     SEQUENCE_NUMBER_BITS = 5
 
-    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1, stream_api="luna", end=False):
-        self._stream_api      = stream_api
+    def __init__(self, *, endpoint_number, max_packet_size=1024, max_burst=1, end=False):
         self._end             = end
         if max_burst not in (1, 2, 4, 8, 16):
             raise ValueError(f"max_burst must be 1, 2, 4, 8 or 16, not {max_burst}")
@@ -499,8 +492,7 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
         self._slots           = min(16, max(2, 2 * max_burst))
 
         super().__init__({
-            "stream":                stream_port(Out, stream_api=stream_api, luna_signature=SuperSpeedStreamInterface.Signature(),
-                                                 payload_width=32, valid_width=4, end=end),
+            "stream":                Out(stream.Signature(Packet(unsigned(32), mask=4, end=end))),
             "zlp_received":          Out(1),
             "interface":             In(SuperSpeedEndpointInterface.Signature()),
         })
@@ -513,8 +505,10 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
         handshakes_out = interface.handshakes_out
         rx             = interface.rx
         header         = interface.rx_header
-        out_stream     = luna_stream(m, self.stream, stream_api=self._stream_api, payload_width=32, valid_width=4,
-                                     end=self._end)
+        out_stream     = self.stream
+
+        # (Our stream's `valid` follows its byte mask, and its `end`.)
+        m.d.comb += out_stream.valid.eq(out_stream.p.mask.any() | (out_stream.p.end if self._end else 0))
 
         MPS        = self._max_packet_size
         SLOTS      = self._slots
@@ -587,8 +581,8 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
             new_packet     .eq(interface.rx_new_header),
             rx_complete    .eq(interface.rx_complete),
             rx_invalid     .eq(interface.rx_invalid),
-            rx_data        .eq(rx.data),
-            rx_valid       .eq(rx.valid),
+            rx_data        .eq(rx.p.data),
+            rx_valid       .eq(rx.p.mask),
             packet_for_us  .eq(header_for_us),
             packet_kind    .eq(header_kind),
         ]
@@ -777,14 +771,14 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
                         if self._end:
                             # With `end`, the ZLP is also an `end` beat, which carries no data (the
                             # output register is empty here: the last packet's words were taken).
-                            m.d.ss += [out_stream.end.eq(1), out_stream.first.eq(0), out_stream.last.eq(0)]
+                            m.d.ss += [out_stream.p.end.eq(1), out_stream.p.first.eq(0), out_stream.p.last.eq(0)]
                             m.next = "END"
                     with m.Else():
                         m.next = "DELIVER"
 
             with m.State("DELIVER"):
                 m.d.comb += delivering.eq(1)
-                advance = ~out_stream.valid.any() | out_stream.ready
+                advance = ~out_stream.valid | out_stream.ready
                 m.d.comb += read_port.addr.eq(Cat(word_idx[:WORD_BITS], slot(read_pos)))
                 with m.If(advance):
                     with m.If(~no_words):
@@ -795,22 +789,22 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
                             words_left          .eq(words_left - 1),
                             no_words            .eq(one_word),
                             one_word            .eq(words_left == 2),
-                            out_stream.payload  .eq(read_port.data),
-                            out_stream.first    .eq(word_idx == 0),
+                            out_stream.p.data  .eq(read_port.data),
+                            out_stream.p.first    .eq(word_idx == 0),
                             # A short packet ends the transfer.
-                            out_stream.last     .eq(last_word & short),
-                            out_stream.valid    .eq(0b1111),
+                            out_stream.p.last     .eq(last_word & short),
+                            out_stream.p.mask    .eq(0b1111),
                         ]
                         with m.If(last_word):
                             with m.Switch(cur_len[0:2]):
                                 with m.Case(1):
-                                    m.d.ss += out_stream.valid.eq(0b0001)
+                                    m.d.ss += out_stream.p.mask.eq(0b0001)
                                 with m.Case(2):
-                                    m.d.ss += out_stream.valid.eq(0b0011)
+                                    m.d.ss += out_stream.p.mask.eq(0b0011)
                                 with m.Case(3):
-                                    m.d.ss += out_stream.valid.eq(0b0111)
+                                    m.d.ss += out_stream.p.mask.eq(0b0111)
                     with m.Else():
-                        m.d.ss += out_stream.valid.eq(0)
+                        m.d.ss += out_stream.p.mask.eq(0)
                         m.d.comb += consumed.eq(1)
                         m.next = "IDLE"
 
@@ -818,7 +812,7 @@ class SuperSpeedStreamOutEndpoint(wiring.Component):
                 # END -- an `end` beat is held until it's taken.
                 with m.State("END"):
                     with m.If(out_stream.ready):
-                        m.d.ss += out_stream.end.eq(0)
+                        m.d.ss += out_stream.p.end.eq(0)
                         m.next = "IDLE"
 
         return m

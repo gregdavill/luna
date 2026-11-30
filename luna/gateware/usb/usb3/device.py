@@ -11,7 +11,7 @@ to your own designs; including the core :class:`USBSuperSpeedDevice` class.
 import logging
 
 from amaranth import *
-from amaranth.lib        import wiring
+from amaranth.lib        import stream, wiring
 from amaranth.lib.wiring import In, Out, connect, flipped
 
 from usb_protocol.emitters import DeviceDescriptorCollection
@@ -24,7 +24,9 @@ from .endpoints            import USB3ControlEndpoint
 from .protocol.endpoint    import SuperSpeedEndpointMultiplexer
 
 # Temporary
-from ..stream              import USBRawSuperSpeedStream, SuperSpeedStreamInterface
+from ..stream              import USBRawSuperSpeedStream
+from ...stream             import stream_eq
+from ...stream.future      import Packet
 from ...utils              import unflipped
 
 
@@ -65,7 +67,7 @@ class USBSuperSpeedDevice(wiring.Component):
         self.rx_data_tap         = USBRawSuperSpeedStream()
         self.tx_data_tap         = USBRawSuperSpeedStream()
 
-        self.ep_tx_stream        = SuperSpeedStreamInterface()
+        self.ep_tx_stream        = stream.Signature(Packet(unsigned(32), mask=4)).create()
         self.ep_tx_length        = Signal(range(1024 + 1))
 
 
@@ -174,14 +176,14 @@ class USBSuperSpeedDevice(wiring.Component):
 
         m.d.comb += [
             # Receive interface.
-            endpoint_collection.rx                          .tap(protocol.endpoint_interface.rx),
+            *stream_eq(endpoint_collection.rx, protocol.endpoint_interface.rx, ready=False),
             endpoint_collection.rx_header                   .eq(protocol.endpoint_interface.rx_header),
             endpoint_collection.rx_complete                 .eq(protocol.endpoint_interface.rx_complete),
             endpoint_collection.rx_invalid                  .eq(protocol.endpoint_interface.rx_invalid),
             endpoint_collection.rx_new_header               .eq(protocol.endpoint_interface.rx_new_header),
 
             # Transmit interface.
-            protocol.endpoint_interface.tx                  .stream_eq(endpoint_collection.tx),
+            *stream_eq(protocol.endpoint_interface.tx, endpoint_collection.tx),
             protocol.endpoint_interface.tx_zlp              .eq(endpoint_collection.tx_zlp),
             protocol.endpoint_interface.tx_length           .eq(endpoint_collection.tx_length),
             protocol.endpoint_interface.tx_endpoint_number  .eq(endpoint_collection.tx_endpoint_number),
@@ -245,7 +247,8 @@ class USBSuperSpeedDevice(wiring.Component):
                 self.tx_data_tap   .tap(physical.sink),
             ]
         m.d.comb += [
-            self.ep_tx_stream  .tap(protocol.endpoint_interface.tx, tap_ready=True),
+            *stream_eq(self.ep_tx_stream, protocol.endpoint_interface.tx, ready=False),
+            self.ep_tx_stream.ready.eq(protocol.endpoint_interface.tx.ready),
             self.ep_tx_length  .eq(protocol.endpoint_interface.tx_length)
         ]
 

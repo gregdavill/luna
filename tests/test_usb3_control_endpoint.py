@@ -28,12 +28,12 @@ class ControlEndpointSetupAckTest(unittest.TestCase):
             words = [0x01000680, 0x00120000]
             ctx.set(dut.interface.rx_header.setup, 1)
             for i, word in enumerate(words):
-                ctx.set(dut.interface.rx.valid, 0b1111)
-                ctx.set(dut.interface.rx.first, i == 0)
-                ctx.set(dut.interface.rx.last, i == len(words) - 1)
-                ctx.set(dut.interface.rx.data, word)
+                ctx.set(dut.interface.rx.valid, 1); ctx.set(dut.interface.rx.p.mask, 0b1111)
+                ctx.set(dut.interface.rx.p.first, i == 0)
+                ctx.set(dut.interface.rx.p.last, i == len(words) - 1)
+                ctx.set(dut.interface.rx.p.data, word)
                 await ctx.tick("ss")
-            ctx.set(dut.interface.rx.valid, 0)
+            ctx.set(dut.interface.rx.valid, 0); ctx.set(dut.interface.rx.p.mask, 0)
             ctx.set(dut.interface.rx_complete, 1)
             await ctx.tick("ss")
             ctx.set(dut.interface.rx_complete, 0)
@@ -78,12 +78,12 @@ def control_in(setup_words, length, *, abandoned=None):
         iface = dut.interface
         ctx.set(iface.rx_header.setup, 1)
         for i, word in enumerate(words):
-            ctx.set(iface.rx.valid, 0b1111)
-            ctx.set(iface.rx.first, i == 0)
-            ctx.set(iface.rx.last, i == len(words) - 1)
-            ctx.set(iface.rx.data, word)
+            ctx.set(iface.rx.valid, 1); ctx.set(iface.rx.p.mask, 0b1111)
+            ctx.set(iface.rx.p.first, i == 0)
+            ctx.set(iface.rx.p.last, i == len(words) - 1)
+            ctx.set(iface.rx.p.data, word)
             await ctx.tick("ss")
-        ctx.set(iface.rx.valid, 0)
+        ctx.set(iface.rx.valid, 0); ctx.set(iface.rx.p.mask, 0)
         ctx.set(iface.rx_complete, 1)
         await ctx.tick("ss")
         ctx.set(iface.rx_complete, 0)
@@ -115,11 +115,11 @@ def control_in(setup_words, length, *, abandoned=None):
         await request_data(ctx)
         data = bytearray()
         for _ in range(200):
-            valid = ctx.get(iface.tx.valid)
+            valid = ctx.get(iface.tx.p.mask)
             if valid:
-                word = ctx.get(iface.tx.data)
+                word = ctx.get(iface.tx.p.data)
                 data += bytes((word >> (8 * i)) & 0xFF for i in range(4) if valid & (1 << i))
-                if ctx.get(iface.tx.last):
+                if ctx.get(iface.tx.p.last):
                     break
             await ctx.tick("ss")
         result["data"] = bytes(data)

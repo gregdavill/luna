@@ -283,16 +283,10 @@ class EndpointStreamAPITest(unittest.TestCase):
         for cls in (SuperSpeedStreamInEndpoint, SuperSpeedStreamOutEndpoint,
                     SuperSpeedIsochronousStreamInEndpoint, SuperSpeedIsochronousStreamOutEndpoint):
             with self.subTest(cls=cls.__name__):
-                self.connect_to(cls(endpoint_number=1, stream_api="amaranth"), "stream", lanes=4, width=32)
-
-    def test_superspeed_endpoints_with_end(self):
-        from luna.gateware.usb.usb3.endpoints.stream import SuperSpeedStreamInEndpoint, SuperSpeedStreamOutEndpoint
+                self.connect_to(cls(endpoint_number=1), "stream", lanes=4, width=32)
         for cls in (SuperSpeedStreamInEndpoint, SuperSpeedStreamOutEndpoint):
-            with self.subTest(cls=cls.__name__):
-                self.connect_to(cls(endpoint_number=1, stream_api="amaranth", end=True),
-                    "stream", lanes=4, width=32, end=True)
-                with self.assertRaises(ValueError):
-                    cls(endpoint_number=1, end=True)
+            with self.subTest(cls=cls.__name__, end=True):
+                self.connect_to(cls(endpoint_number=1, end=True), "stream", lanes=4, width=32, end=True)
 
     def test_serial_device(self):
         from luna.gateware.interface.utmi import UTMIInterface

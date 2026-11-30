@@ -252,22 +252,3 @@ class SuperSpeedStreamArbiter(StreamArbiter):
 
     def __init__(self):
         super().__init__(stream_type=USBRawSuperSpeedStream, domain="ss")
-
-
-class SuperSpeedStreamInterface(StreamInterface):
-    """ Convenience variant of our StreamInterface sized to work with SuperSpeed streams. """
-
-    class Signature(StreamInterface.Signature):
-        """ Signature of a :class:`SuperSpeedStreamInterface`, from the originator's point of view. """
-
-        def __init__(self):
-            super().__init__(payload_width=32, valid_width=4)
-
-        def create(self, *, path=None, src_loc_at=0):
-            return SuperSpeedStreamInterface(signature=self, path=path, src_loc_at=1 + src_loc_at)
-
-
-    def __init__(self, *, signature=None, path=None, src_loc_at=0):
-        if signature is None:
-            signature = self.Signature()
-        super().__init__(signature=signature, path=path, src_loc_at=1 + src_loc_at)
