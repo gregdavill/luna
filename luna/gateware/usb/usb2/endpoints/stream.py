@@ -477,8 +477,9 @@ class USBStreamOutEndpoint(wiring.Component):
             last_flag    = last_flag & ~zlp_accepted
             first_flag   = first_flag & ~zlp_accepted
 
-            # The entry's `end` flag goes out with it.
-            m.d.comb += stream.end.eq(fifo.read_data[10])
+            # The entry's `end` flag goes out with it. (Only from an entry: what the FIFO's memory
+            # holds where it's empty is a stale entry, or one not yet committed.)
+            m.d.comb += stream.end.eq(fifo.read_data[10] & ~fifo.empty)
 
         m.d.comb += [
 

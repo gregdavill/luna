@@ -199,3 +199,23 @@ class USBStreamOutEndpointEndTest(OutPacketsMixin, LunaUSBGatewareTestCase):
         yield
         yield
         self.assertEqual((yield stream.valid), 0, "end beat delivered more than once")
+
+
+class USBStreamOutEndpointEndWrapTest(OutPacketsMixin, LunaUSBGatewareTestCase):
+    """ With `end`, once the receive FIFO's ring has wrapped, an empty FIFO delivers nothing. """
+    FRAGMENT_UNDER_TEST = USBStreamOutEndpoint
+    FRAGMENT_ARGUMENTS  = {'endpoint_number': 1, 'max_packet_size': 8, 'stream_api': "amaranth", 'end': True}
+
+    beat = USBStreamOutEndpointEndTest.beat
+    ends = USBStreamOutEndpointEndTest.ends
+
+    @usb_domain_test_case
+    def test_idle_after_ring_wraps(self):
+        # The FIFO is a ring of 16 entries; each round takes 8 (a ZLP's `end` entry and 7 bytes),
+        # so where it's empty after a round, it holds the previous round's `end` entry.
+        toggle = 0
+        for round in range(6):
+            toggle = yield from self.send_transfer([], toggle, max_packet_size=8)
+            toggle = yield from self.send_transfer(list(range(7)), toggle, max_packet_size=8)
+            beats = yield from self.drain(cycles=40)
+            self.assertEqual((len(beats), self.ends(beats)), (8, [0]), f"round {round}")
